@@ -12,6 +12,7 @@ photocraft-web 静态站。响应头规则逐条对齐 nginx 版（fpk/app/nginx
 """
 import os
 import sys
+import time
 from http.server import SimpleHTTPRequestHandler
 from socketserver import ThreadingMixIn, UnixStreamServer
 
@@ -33,11 +34,15 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=WWW_DIR, **kw)
 
-    # ---- 路径：剥网关前缀，防穿越 ----
+    # ---- 路径：必须带网关前缀，剥前缀后防穿越 ----
     def translate_path(self, path):
         path = path.split("?", 1)[0].split("#", 1)[0]
         if path.startswith(PREFIX):
             path = path[len(PREFIX):] or "/"
+        else:
+            # 网关只会把前缀下的请求转过来；万一漏网（如 /app/snippets/...），
+            # 绝不能当作相对路径去 www/ 里找——那会把错误路径“救活”成 200
+            return os.path.join(WWW_DIR, "__no_prefix__")
         if path.endswith("/"):
             path += "index.html"
         rel = os.path.normpath(path.lstrip("/"))
@@ -45,6 +50,27 @@ class Handler(SimpleHTTPRequestHandler):
         if rel.startswith(".."):
             rel = "__blocked__"
         return os.path.join(WWW_DIR, rel)
+
+    # ---- 入口规范化：/app/photocraft → 301 /app/photocraft/ ----
+    # fnOS 桌面打开应用用的是无尾斜杠路径，而 index.html 里的资源是相对引用（./x.js）。
+    # 直接返回页面，浏览器会把 ./ 解析到 /app/ 下 → 全部 404 → 卡在加载页（表现为“很慢”）。
+    def do_GET(self):
+        raw = self.path.split("?", 1)[0].split("#", 1)[0]
+        if raw == PREFIX:
+            q = self.path[len(raw):]
+            self.send_response(301)
+            self.send_header("Location", PREFIX + "/" + q)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        super().do_GET()
+
+    def do_HEAD(self):
+        raw = self.path.split("?", 1)[0].split("#", 1)[0]
+        if raw == PREFIX:
+            self.do_GET()
+            return
+        super().do_HEAD()
 
     # ---- MIME：wasm 必须是 application/wasm，否则浏览器拒绝流式编译 ----
     extensions_map = {
@@ -85,7 +111,13 @@ class Handler(SimpleHTTPRequestHandler):
 
     def log_message(self, format, *args):
         # UnixStreamServer 的 client_address 是空串，address_string() 会 IndexError；固定记 unix
-        sys.stderr.write("unix - %s\n" % (format % args))
+        # 带耗时：区分“服务慢”与“根本没到服务”（网关日志没有 upstream 耗时）
+        ms = (time.time() - getattr(self, "_pc_t0", time.time())) * 1000
+        sys.stderr.write("unix %6.0fms - %s\n" % (ms, format % args))
+
+    def handle_one_request(self):
+        self._pc_t0 = time.time()
+        super().handle_one_request()
 
 
 class Server(ThreadingMixIn, UnixStreamServer):
