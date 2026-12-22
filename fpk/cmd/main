@@ -1,0 +1,32 @@
+#!/bin/bash
+# PhotoCraft fnOS 生命周期：start/stop 由应用中心托管 docker compose，这里只需准确返回 status。
+# status 判据：容器 photocraft-web 处于 running 态（compose 的 container_name）。
+# 退出码：0 = 运行中，3 = 未运行，1 = 未知命令。
+set -u
+
+CONTAINER_NAME="photocraft-web"
+LOGOUT="${TRIM_TEMP_LOGFILE:-/dev/null}"
+
+is_running() {
+  docker inspect "$CONTAINER_NAME" 2>/dev/null | grep -q '"Status": "running"'
+}
+
+case "$1" in
+  start)
+    # 容器由应用中心根据 config/resource 的 docker-project 启动，无需额外动作
+    exit 0
+    ;;
+  stop)
+    exit 0
+    ;;
+  status)
+    if is_running; then
+      exit 0
+    fi
+    exit 3
+    ;;
+  *)
+    echo "usage: $0 {start|stop|status}" >"$LOGOUT"
+    exit 1
+    ;;
+esac

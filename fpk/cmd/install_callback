@@ -1,0 +1,8 @@
+#!/bin/bash
+# 安装后：记录一次安装信息到日志，便于排障。任何失败只记日志，绝不以非零退出
+# （回调非零会让 fnOS 整体回滚安装）。
+set -u
+LOG="${TRIM_PKGVAR:-/tmp}/photocraft.log"
+mkdir -p "${TRIM_PKGVAR:-/tmp}" 2>/dev/null || true
+echo "$(date '+%Y-%m-%d %H:%M:%S') install_callback: app=${TRIM_APPNAME:-} ver=${TRIM_APPVER:-} arch=${TRIM_SYS_ARCH:-} os=${TRIM_SYS_VERSION:-} port=${TRIM_SERVICE_PORT:-}" >>"$LOG" 2>/dev/null || true
+exit 0

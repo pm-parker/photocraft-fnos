@@ -1,0 +1,6 @@
+#!/bin/bash
+# 升级后：同 install_callback，仅记日志，永不阻塞。
+set -u
+LOG="${TRIM_PKGVAR:-/tmp}/photocraft.log"
+echo "$(date '+%Y-%m-%d %H:%M:%S') upgrade_callback: ${TRIM_OLD_APPVER:-?} -> ${TRIM_APPVER:-?}" >>"$LOG" 2>/dev/null || true
+exit 0

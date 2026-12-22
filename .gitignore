@@ -1,0 +1,12 @@
+# 构建产物
+dist/*.fpk
+
+# 上游静态站（由 scripts/build.sh 下载，不随 Git 分发；约 25MB+）
+fpk/app/docker/html/
+
+# fnpack 中间产物
+fpk/*.fpk
+*.orig
+
+# 本地密码（禁止提交）
+scripts/.fnos-passwords.env

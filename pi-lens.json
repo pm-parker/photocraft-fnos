@@ -1,0 +1,16 @@
+{
+  "lsp": {
+    "serverOverrides": {
+      "yaml": {
+        "initializationOptions": {
+          "yaml": {
+            "schemaStore": { "enable": false },
+            "schemas": {
+              "file:///home/h523034406/.pi-lens/schemas/compose-spec.json": ["**/docker-compose.yaml", "**/docker-compose.yml", "**/compose.yaml", "**/compose.yml"]
+            }
+          }
+        }
+      }
+    }
+  }
+}
