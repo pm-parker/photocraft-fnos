@@ -1,0 +1,101 @@
+#!/bin/bash
+# PhotoCraft fnOS Native 生命周期：托管 Python 静态服务器进程（无 Docker）。
+# 判据：PID 存活 + socket 可连（不只看后台进程存在，避免误报启动成功）。
+# 退出码：0 = 运行中，3 = 未运行，1 = 未知命令 / 启动失败（原因写入 TRIM_TEMP_LOGFILE）。
+set -u
+
+LOG_FILE="${TRIM_PKGVAR:-/tmp}/photocraft.log"
+PID_FILE="${TRIM_PKGVAR:-/tmp}/photocraft.pid"
+LOGOUT="${TRIM_TEMP_LOGFILE:-/dev/null}"
+WWW_DIR="${TRIM_APPDEST}/www"
+SOCKET_PATH="${TRIM_APPDEST}/app.sock"
+GATEWAY_PREFIX="/app/photocraft"
+PYTHON_BIN="/var/apps/python312/target/bin/python3"
+
+log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >>"$LOG_FILE" 2>/dev/null || true; }
+fail()    { echo "PhotoCraft 启动失败：$1" >"$LOGOUT"; log_msg "FAIL: $1"; exit 1; }
+
+check_process() { kill -0 "$1" 2>/dev/null; }
+
+socket_ready() {
+  # 用 python 探 socket 是否 accept，避免依赖 curl/nc（NAS 上不一定有）
+  "$PYTHON_BIN" - "$SOCKET_PATH" <<'PY' 2>/dev/null
+import socket, sys
+try:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(1)
+    s.connect(sys.argv[1])
+    s.close()
+except OSError:
+    sys.exit(1)
+PY
+}
+
+status_app() {
+  if [ -f "$PID_FILE" ]; then
+    pid="$(head -n 1 "$PID_FILE" | tr -d '[:space:]')"
+    if [ -n "$pid" ] && check_process "$pid" && socket_ready; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+start_app() {
+  if status_app; then
+    return 0
+  fi
+
+  [ -x "$PYTHON_BIN" ] || fail "Python 运行时缺失（$PYTHON_BIN）。请在应用中心确认已安装 python312。"
+  [ -d "$WWW_DIR" ]    || fail "静态站点目录缺失（$WWW_DIR），安装包可能不完整，请重新安装。"
+  [ -f "$WWW_DIR/index.html" ] || fail "$WWW_DIR/index.html 缺失，安装包不完整。"
+
+  rm -f "$SOCKET_PATH"
+  log_msg "Starting PhotoCraft native server..."
+  GATEWAY_PREFIX="$GATEWAY_PREFIX" WWW_DIR="$WWW_DIR" SOCKET_PATH="$SOCKET_PATH" \
+    "$PYTHON_BIN" "${TRIM_APPDEST}/server.py" >>"$LOG_FILE" 2>&1 &
+  echo "$!" >"$PID_FILE"
+
+  # 就绪探测：最多 15s。进程活着不等于服务可用（socket 未建 / 端口被占）
+  local count=0
+  while [ "$count" -lt 15 ]; do
+    if socket_ready; then
+      log_msg "PhotoCraft ready (pid $(cat "$PID_FILE"))"
+      return 0
+    fi
+    if ! check_process "$(cat "$PID_FILE")"; then
+      fail "服务进程启动后立即退出，详见 $LOG_FILE（常见原因：socket 路径无权限、上次残留 socket 无法删除）。"
+    fi
+    sleep 1
+    count=$((count + 1))
+  done
+  fail "15 秒内 socket 未就绪（$SOCKET_PATH），详见 $LOG_FILE。"
+}
+
+stop_app() {
+  log_msg "Stopping PhotoCraft..."
+  if [ ! -f "$PID_FILE" ]; then
+    rm -f "$SOCKET_PATH"
+    return 0
+  fi
+  pid="$(head -n 1 "$PID_FILE" | tr -d '[:space:]')"
+  if [ -z "$pid" ] || ! check_process "$pid"; then
+    rm -f "$PID_FILE" "$SOCKET_PATH"
+    return 0
+  fi
+  kill -TERM "$pid" 2>>"$LOG_FILE" || true
+  local count=0
+  while check_process "$pid" && [ "$count" -lt 10 ]; do
+    sleep 1
+    count=$((count + 1))
+  done
+  check_process "$pid" && kill -KILL "$pid" 2>>"$LOG_FILE" || true
+  rm -f "$PID_FILE" "$SOCKET_PATH"
+}
+
+case "$1" in
+  start)  start_app ;;
+  stop)   stop_app ;;
+  status) if status_app; then exit 0; fi; exit 3 ;;
+  *)      echo "usage: $0 {start|stop|status}" >"$LOGOUT"; exit 1 ;;
+esac

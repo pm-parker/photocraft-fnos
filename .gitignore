@@ -10,3 +10,10 @@ fpk/*.fpk
 
 # 本地密码（禁止提交）
 scripts/.fnos-passwords.env
+
+# 上游静态站共享缓存（build.sh 下载）
+.cache/
+
+# 构建时装入包内的静态站（不入库）
+fpk-native/app/www/
+fpk-native/app/__pycache__/

@@ -1,0 +1,17 @@
+appname=photocraft
+version=0.25.0
+upstream_version=0.24.6
+display_name=PhotoCraft
+desc=<b>PhotoCraft</b>——运行在你自己 NAS 上的专业级网页图像编辑器，全部处理在浏览器本地完成，照片不出内网。<br>· 专业级图层编辑：图层、蒙版、调整层、混合模式、滤镜一应俱全<br>· 非破坏式编辑：随时回退任意一步，原始文件永不被覆盖<br>· 全本地运算：基于 WebAssembly，无需上传云端，隐私零泄露<br>· 打开即用：无需安装客户端，手机、平板、电脑浏览器均可访问<br>· 支持常见格式：JPG / PNG / WebP / TIFF 等，含 HEIF 解码<br><br>上游作品 © storytold/photocraft（MIT / Apache-2.0 双许可），保留一切权利；本包仅为飞牛 fnOS 适配打包。
+source=thirdparty
+platform=all
+maintainer=storytold
+maintainer_url=https://github.com/storytold/photocraft
+distributor=pm-parker
+distributor_url=https://github.com/pm-parker/photocraft-fnos
+os_min_version=1.1.3100
+install_dep_apps=python312
+desktop_uidir=ui
+desktop_applaunchname=photocraft.main
+ctl_stop=true
+changelog=0.25.0：重构为 fnOS 原生应用——去 Docker 化，改为 Python 原生进程 + 统一网关接入（/app/photocraft，复用系统域名与 NAS 登录态，无需独立端口）；0.24.9：修复应用无法启动的问题（snippets 模块 404）；0.24.8：桌面/应用中心图标换用上游官方品牌图标（九尾狐版画徽章）。

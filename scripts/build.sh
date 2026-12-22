@@ -1,44 +1,53 @@
 #!/usr/bin/env bash
-# PhotoCraft fnOS 一体化构建：下载上游 release 的 web 静态站 → 装入 fpk/app/docker/html → fnpack 签名打包。
+# PhotoCraft fnOS 一体化构建：下载上游 release 的 web 静态站 → 装入包目录 → fnpack 签名打包。
 #
-#   scripts/build.sh [--nosign] [--tag v0.24.6] [--skip-download]
+#   scripts/build.sh [--variant native|docker] [--nosign] [--tag v0.24.6] [--skip-download]
 #
-# --tag            上游 GitHub release tag（默认取 fpk/manifest 的 upstream_version，缺省回退到 version）
+# --variant        native（默认，0.25.0+）：Python 原生进程 + 统一网关，包目录 fpk-native/
+#                  docker（旧形态，0.24.x）：nginx:alpine 容器 + 独立端口，包目录 fpk/
+# --tag            上游 GitHub release tag（默认取包 manifest 的 upstream_version，缺省回退到 version）
 #                  包版本（manifest version）与上游版本解耦：仅改打包/图标时包版本递增而上游不变，
 #                  manifest 用 upstream_version=x.y.z 记录对应的上游版本。
-# --skip-download  复用已下载的 fpk/app/docker/html（本地调试）
+# --skip-download  复用已下载的静态站（本地调试；native/docker 共享同一份下载缓存）
 # --nosign         不签名（本地调试包；应用中心安装时会提示确认缺少签名）
 #
 # 上游 release 资产：photocraft-web-<version>.zip，内含 photocraft-web-<version>/ 静态站
-# （index.html + 分片 wasm + .gz 预压缩 + boot 模块）。public_url="./" 使其可挂任意路径前缀。
+# （index.html + 分片 wasm + boot 模块）。public_url="./" 使其可挂任意路径前缀。
 # 签名证书：fnpack cert import 过的开发者证书（~/.config/fnpack/certificates/）。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PKG="$ROOT/fpk"
 DIST="$ROOT/dist"
-HTML="$PKG/app/docker/html"
+CACHE="$ROOT/.cache/upstream-site"   # 静态站共享缓存，native/docker 复用同一次下载
 CERT_DIR="${HOME}/.config/fnpack/certificates"
 UPSTREAM_REPO="storytold/photocraft"
 
 SIGN=1
 SKIP_DOWNLOAD=0
 TAG=""
+VARIANT="native"
 while [ $# -gt 0 ]; do
   case "$1" in
     --nosign) SIGN=0; shift ;;
     --skip-download) SKIP_DOWNLOAD=1; shift ;;
     --tag) TAG="$2"; shift 2 ;;
+    --variant) VARIANT="$2"; shift 2 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
 
+case "$VARIANT" in
+  native) PKG="$ROOT/fpk-native"; WWW="$CACHE";  DOCKER_LAYOUT=0 ;;
+  docker) PKG="$ROOT/fpk";        WWW="$PKG/app/docker/html"; DOCKER_LAYOUT=1 ;;
+  *) echo "build.sh: --variant 只支持 native|docker" >&2; exit 2 ;;
+esac
+
 VERSION="$(sed -n 's/^version[[:space:]]*= *//p' "$PKG/manifest" | head -1)"
-[ -n "$VERSION" ] || { echo "build.sh: fpk/manifest 没有 version" >&2; exit 1; }
+[ -n "$VERSION" ] || { echo "build.sh: $PKG/manifest 没有 version" >&2; exit 1; }
 UPSTREAM_VERSION="$(sed -n 's/^upstream_version[[:space:]]*= *//p' "$PKG/manifest" | head -1)"
 TAG="${TAG:-v${UPSTREAM_VERSION:-$VERSION}}"
 
-# ---------- 1. 上游静态站 ----------
+# ---------- 1. 上游静态站（下载到共享缓存） ----------
 # 下载顺序：GitHub 直连 → 加速镜像（部分网络环境直连 release 不通，git 协议却正常）。
 ASSET="photocraft-web-${TAG#v}.zip"
 URL="https://github.com/${UPSTREAM_REPO}/releases/download/${TAG}/${ASSET}"
@@ -56,9 +65,9 @@ if [ "$SKIP_DOWNLOAD" = 0 ]; then
     rm -f "$ZIP"
   done
   [ "$downloaded" = 1 ] || { echo "build.sh: 上游 $ASSET 下载失败（直连与镜像均不通）" >&2; exit 1; }
-  rm -rf "$HTML" && mkdir -p "$HTML"
-  # zip 内有单层目录 photocraft-web-<version>/，取其内容；用 python zipfile（运行 fnpack 的机器必有 python，不一定有 unzip）
-  python3 - "$ZIP" "$HTML" <<'PY'
+  rm -rf "$CACHE" && mkdir -p "$CACHE"
+  # zip 内有单层目录 photocraft-web-<version>/，取其内容；用 python zipfile（不一定有 unzip）
+  python3 - "$ZIP" "$CACHE" <<'PY'
 import os, sys, zipfile
 zip_path, html = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(zip_path) as z:
@@ -79,21 +88,30 @@ with zipfile.ZipFile(zip_path) as z:
             while chunk := src.read(1 << 20):
                 out.write(chunk)
 PY
-  [ -f "$HTML/index.html" ] || { echo "build.sh: zip 结构异常，html/index.html 缺失" >&2; exit 1; }
-  # 上游 zip 把 snippets/ 放在站点根，但 app/photocraft-web.js 以模块相对路径
-  # import './snippets/...'（相对自身 URL = /app/），必须让 /app/snippets/ 可达，
-  # 否则应用卡死在自带加载页（index/boot 正常、主模块 import 404 失败）。
-  # 注意不能用相对 symlink：容器内 html 挂在 /usr/share/nginx/html，../ 会逃出挂载点；
-  # snippets 是生成代码碎片（百字节级），直接复制。
-  if [ -d "$HTML/snippets" ] && [ ! -e "$HTML/app/snippets" ]; then
-    cp -r "$HTML/snippets" "$HTML/app/snippets"
-    echo "[fix] copied html/snippets -> html/app/snippets（上游 zip 布局与模块相对 import 矛盾）"
-  fi
-  echo "[download] ok: $(du -sh "$HTML" | cut -f1) -> $HTML"
+  echo "[download] ok: $(du -sh "$CACHE" | cut -f1) -> $CACHE"
 fi
-[ -f "$HTML/index.html" ] || { echo "build.sh: $HTML/index.html 不存在，先不加 --skip-download 运行" >&2; exit 1; }
+[ -f "$CACHE/index.html" ] || { echo "build.sh: $CACHE/index.html 不存在，先不加 --skip-download 运行" >&2; exit 1; }
 
-# ---------- 1b. 图标校验 ----------
+# ---------- 1a. snippets 布局修复（native/docker 都需要） ----------
+# 上游 zip 把 snippets/ 放在站点根，但 app/photocraft-web.js 以模块相对路径
+# import './snippets/...'（相对自身 URL = /app/），必须让 /app/snippets/ 可达，
+# 否则应用卡死在自带加载页（index/boot 正常、主模块 import 404 失败）。
+# 注意不能用相对 symlink：容器挂载/chroot 场景 ../ 会逃出根；snippets 是百字节级碎片，直接复制。
+if [ -d "$CACHE/snippets" ] && [ ! -e "$CACHE/app/snippets" ]; then
+  cp -r "$CACHE/snippets" "$CACHE/app/snippets"
+  echo "[fix] copied snippets -> app/snippets（上游 zip 布局与模块相对 import 矛盾）"
+fi
+
+# ---------- 1b. 把静态站装入包目录 ----------
+if [ "$DOCKER_LAYOUT" = 1 ]; then
+  rm -rf "$WWW" && mkdir -p "$WWW"
+  cp -a "$CACHE/." "$WWW/"
+else
+  rm -rf "$PKG/app/www" && mkdir -p "$PKG/app/www"
+  cp -a "$CACHE/." "$PKG/app/www/"
+fi
+
+# ---------- 1c. 图标校验 ----------
 # 桌面图标读的是包根 ICON.PNG / ICON_256.PNG（见 docs/fnos-app-spec.md）；近乎全透明的图标会让桌面 fallback 到 fnOS 默认图。
 python3 - "$PKG" <<'PY'
 import sys, os
@@ -111,6 +129,15 @@ for name, size in (("ICON.PNG", 64), ("ICON_256.PNG", 256)):
     assert opaque >= 0.85, f"{name} 不透明像素比 {opaque:.2f} < 0.85，疑似空白/透明图，桌面会显示默认图标"
     print(f"[icon] {name}: {size}x{size} opaque={opaque:.3f} ok")
 PY
+
+# ---------- 1d. native 专属校验 ----------
+if [ "$VARIANT" = native ]; then
+  [ -f "$PKG/app/server.py" ] || { echo "build.sh: fpk-native/app/server.py 缺失" >&2; exit 1; }
+  # server.py 必须可执行、cmd 必须可执行（fnOS 以 root 执行 cmd/*）
+  chmod +x "$PKG/app/server.py" "$PKG/cmd/"*
+  grep -q '^install_dep_apps=python312' "$PKG/manifest" || {
+    echo "build.sh: native manifest 缺 install_dep_apps=python312" >&2; exit 1; }
+fi
 
 # ---------- 2. fnpack ----------
 command -v fnpack >/dev/null || {
@@ -136,6 +163,6 @@ fi
 FPK="$(ls -t "$PKG"/*.fpk 2>/dev/null | head -1)"
 [ -n "$FPK" ] || { echo "build.sh: fnpack 没有产出 .fpk" >&2; exit 1; }
 SUFFIX=""; [ "$SIGN" = 1 ] && SUFFIX="-signed"
-OUT="$DIST/photocraft-${VERSION}${SUFFIX}.fpk"
+OUT="$DIST/photocraft-${VERSION}-${VARIANT}${SUFFIX}.fpk"
 mv -f "$FPK" "$OUT"
-echo "[build] ok: $OUT ($(du -h "$OUT" | cut -f1), signed=$SIGN)"
+echo "[build] ok: $OUT ($(du -h "$OUT" | cut -f1), variant=$VARIANT, signed=$SIGN)"

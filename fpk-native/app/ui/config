@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "photocraft.main": {
+      "title": "PhotoCraft",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/photocraft",
+      "gatewaySocket": "app.sock",
+      "url": "/app/photocraft",
+      "allUsers": true
+    }
+  }
+}
