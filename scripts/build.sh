@@ -141,9 +141,11 @@ PY
 if [ "$VARIANT" = native ]; then
   [ -f "$PKG/app/server.py" ] || { echo "build.sh: fpk-native/app/server.py 缺失" >&2; exit 1; }
   # fnOS 深度集成层（0.26.0）：前端 SDK / 早期探针 / 桥 / 授权回调页
-  for f in fnos-sdk.js fnos-early.js fnos-bridge.js auth-callback.html; do
-    [ -f "$PKG/app/$f" ] || { echo "build.sh: fpk-native/app/$f 缺失" >&2; exit 1; }
+  for f in fnos-early.js fnos-bridge.js auth-callback.html; do
+    [ -s "$PKG/app/$f" ] || { echo "build.sh: fpk-native/app/$f 缺失或为空" >&2; exit 1; }
   done
+  # JS SDK 是单行压缩文件（wc -l = 0 属正常），必须校验内容而非存在性：0 字节时桥静默失效
+  bash scripts/sync-fnos-sdk.sh --check
   # JS SDK 必须声明 micro_app=true，否则页面不按微应用环境加载，pickUserFile 不可用（docs: api/calling）
   grep -q '^micro_app=true' "$PKG/manifest" || {
     echo "build.sh: native manifest 缺 micro_app=true（JS SDK 前置）" >&2; exit 1; }
