@@ -136,9 +136,10 @@ try:
         p("push", "(等帧时收到 t=%s)" % m.get("t"))
 except (socket.timeout, TimeoutError):
     p("warn", "15s 内未收到首帧推送")
-r2 = call_retry({"t": "exec", "cmd": "layer.setProps", "params": {"layer": 1, "opacity": 0.7}, "ref": 2}, 30, "exec.opacity")
-r3 = call_retry({"t": "render", "ref": 3}, 30, "render")
-r4 = call_retry({"t": "inspect", "ref": 4}, 15, "inspect")
+r2 = call_retry({"t": "inspect", "ref": 2}, 15, "inspect")
+active = (r2 or {}).get("result", {}).get("activeLayer")
+r3 = call_retry({"t": "exec", "cmd": "layer.setProps", "params": {"layer": active, "opacity": 0.7}, "ref": 3}, 30, "exec.opacity")
+r4 = call_retry({"t": "render", "ref": 4}, 30, "render")
 ok = all(x is not None for x in (first, r2, r3, r4))
 p("done", "ALL OK frame=%s" % frame_seen if ok and frame_seen else ("ALL OK（无帧推送）" if ok else "PARTIAL/FAIL"))
 sys.exit(0 if (ok and frame_seen) else 4)
