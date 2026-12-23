@@ -38,6 +38,7 @@
   #toolbar button[data-tool].on { border-color:var(--acc); background:#1e3a8a; }
   #right { background:var(--panel); border-left:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
   #right h3 { margin:0; padding:8px 10px; font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.5px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; }
+  #right h3 button, #hs-back, #hs-fwd, .lbtns button, #adjbtns button, #lyrename { white-space:nowrap; }
   #right h3 button { padding:1px 6px; font-size:11px; }
   #tabs { display:flex; border-bottom:1px solid var(--line); flex:none; }
   #tabs .tab { flex:1; background:none; border:none; border-bottom:2px solid transparent; color:var(--muted); padding:8px 0; font:inherit; font-size:12px; cursor:pointer; }
@@ -48,7 +49,10 @@
   .lbtns { display:flex; gap:4px; padding:6px 8px; border-bottom:1px solid var(--line); flex:none; flex-wrap:wrap; }
   .lbtns button { background:var(--panel2); color:var(--fg); border:1px solid var(--line); border-radius:5px; padding:3px 8px; font:inherit; font-size:11px; cursor:pointer; }
   .lbtns button:hover { border-color:var(--acc); }
-  #lprops { border-top:1px solid var(--line); padding:8px 10px; display:flex; flex-direction:column; gap:6px; flex:none; }
+  #lprops { border-top:1px solid var(--line); padding:8px 10px; display:none; flex-direction:column; gap:6px; flex:none; }
+  #lprops.show { display:flex; }
+  #props { border-top:1px solid var(--line); padding:8px 10px; display:none; flex:none; }
+  #props.show { display:block; }
   #lprops label { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); }
   #lprops input[type=range] { flex:1; }
   #lprops .val { min-width:38px; text-align:right; font-variant-numeric:tabular-nums; }
@@ -76,14 +80,17 @@
   .layer { display:flex; align-items:center; gap:8px; padding:6px 10px; border-bottom:1px solid #2f2f2f; cursor:pointer; }
   .layer:hover { background:var(--panel2); }
   .layer.active { background:#1e3a8a; }
-  .layer .eye { width:18px; text-align:center; cursor:pointer; color:var(--muted); }
+  .layer.hidden .nm, .layer.hidden .thumb, .layer.hidden .op { opacity:.38; }
+  .layer .eye { width:20px; text-align:center; cursor:pointer; color:var(--muted); font-size:13px; line-height:1; }
   .layer .eye.on { color:var(--fg); }
+  .layer .eye::before { content:""; display:inline-block; width:12px; height:12px; border:1.6px solid currentColor; border-radius:50%; position:relative; }
+  .layer .eye.on::before { background:radial-gradient(circle at center, currentColor 0 3px, transparent 3.5px); }
+  .layer .eye.on { color:var(--acc); }
   .layer .thumb { width:36px; height:28px; background:#000; border:1px solid var(--line); flex:none; image-rendering:auto; }
   .layer .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .layer .op { color:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; }
   .layer .kind { color:var(--muted); font-size:10px; margin-left:4px; }
   #props { border-top:1px solid var(--line); padding:8px 10px; display:none; }
-  #props.show { display:block; }
   #props label { display:flex; align-items:center; gap:8px; margin:4px 0; color:var(--muted); }
   #props input[type=range] { flex:1; }
   #props input[type=color] { width:28px; height:22px; border:1px solid var(--line); padding:0; background:none; }
@@ -194,8 +201,8 @@
     <h3 style="display:none">图层</h3>
     <h3 style="display:none">属性</h3>
     <div id="props">
-      <label>画笔大小 <input type="range" id="bsize" min="1" max="300" value="24"><span class="val" id="bsizev">24</span></label>
-      <label>颜色 <input type="color" id="color" value="#ffffff"><span class="val" id="colorv">#ffffff</span></label>
+      <label title="画笔/橡皮的半径（像素）">大小 <input type="range" id="bsize" min="1" max="300" value="24"><span class="val" id="bsizev">24</span></label>
+      <label title="画笔颜色">颜色 <input type="color" id="color" value="#ffffff"><span class="val" id="colorv">#ffffff</span></label>
     </div>
   </div>
   <div id="bottom"><span id="docsize">—</span><span id="cursize">—</span><span class="zoom" id="zoom" title="点击适应窗口">100%</span><span id="hint">滚轮缩放 · 空格+拖动平移 · B 画笔 E 橡皮 M 移动 V 选层 · Ctrl+K 命令面板</span></div>
@@ -312,10 +319,11 @@
     draw();
   }
   // 文档坐标 → 屏幕
-  const toScreen = (x, y) => [x * S.zoom * S.frameDownscale + S.panX, y * S.zoom * S.frameDownscale + S.panY];
-  // 屏幕 → 文档坐标（基于当前视口渲染的 downscale）
+  // doc→screen 换算：帧是文档的 1/downscale 缩小渲染，screen = doc × zoom / downscale
+  const toScreen = (x, y) => [x * S.zoom / S.frameDownscale + S.panX, y * S.zoom / S.frameDownscale + S.panY];
+  // 屏幕 → 帧坐标 → 文档坐标
   const toDoc = (px, py) => [(px - S.panX) / S.zoom, (py - S.panY) / S.zoom]; // 先到帧坐标
-  function frameToDoc(x, y) { return [x / S.frameDownscale, y / S.frameDownscale]; }
+  function frameToDoc(x, y) { return [x * S.frameDownscale, y * S.frameDownscale]; }
 
   function draw() {
     const w = wrap.clientWidth, h = wrap.clientHeight;
@@ -329,7 +337,7 @@
     octx.strokeStyle = "rgba(255,255,255,.25)"; octx.lineWidth = 1;
     octx.strokeRect(S.panX - .5, S.panY - .5, fw + 1, fh + 1);
     if (S.stroke) {
-      octx.strokeStyle = S.erase ? "rgba(255,80,80,.9)" : S.fg; octx.lineWidth = Math.max(1, S.brushSize * S.zoom * S.frameDownscale);
+      octx.strokeStyle = S.erase ? "rgba(255,80,80,.9)" : S.fg; octx.lineWidth = Math.max(1, S.brushSize * S.zoom / S.frameDownscale);
       octx.lineCap = octx.lineJoin = "round";
       const pts = S.stroke.screen;
       octx.beginPath(); octx.moveTo(pts[0][0], pts[0][1]);
@@ -340,13 +348,16 @@
   function fitToWindow() {
     if (!S.frame) { S.fitPending = true; return; }
     S.fitPending = false;
+    // 让「文档」适应窗口：screen = doc×zoom/downscale → zoom = min(w/docW, h/docH)×downscale
     const w = wrap.clientWidth - 40, h = wrap.clientHeight - 40;
-    const z = Math.min(w / S.frameW, h / S.frameH);
+    const z = Math.min(w / S.docW, h / S.docH) * S.frameDownscale;
     S.zoom = z; S.panX = (wrap.clientWidth - S.frameW * z) / 2; S.panY = (wrap.clientHeight - S.frameH * z) / 2;
     updateZoomLabel(); draw();
   }
   function updateZoomLabel() {
-    const pct = Math.round(S.zoom * S.frameDownscale * 100);
+    // 屏幕像素 / 文档像素 = zoom × frameDownscale；downscale = docW/frameW（帧被缩小了多少）
+    // 屏幕像素 / 文档像素 = zoom ÷ downscale（downscale = docW/frameW，帧被缩小的倍数）
+    const pct = Math.round(S.zoom / S.frameDownscale * 100);
     els.zoom.textContent = pct + "%";
     els.zoom.title = "点击适应窗口（当前帧 " + S.frameW + "×" + S.frameH + "，文档 " + S.docW + "×" + S.docH + "）";
   }
@@ -376,7 +387,8 @@
       const img = new Image();
       img.onload = () => {
         if (f.seq < S.frameSeq) return; // 乱序旧帧丢弃
-        S.frame = img; S.frameSeq = f.seq; S.frameRev = f.rev; S.frameW = img.naturalWidth || f.w; S.frameH = img.naturalHeight || f.h;
+        S.frame = img; S.frameSeq = f.seq; S.frameRev = f.rev;
+        S.frameW = f.w || img.naturalWidth; S.frameH = f.h || img.naturalHeight; // 帧头尺寸是权威（服务端保证）；natural 只作兑底
         S.frameDownscale = f.w ? (S.docW / f.w) || 1 : 1;
         if (S.fitPending) fitToWindow(); else draw();
         updateZoomLabel(); S.renderInflight = false;
@@ -410,8 +422,8 @@
     if (m.t === "pong") return;
     if (m.t === "frame") { S.pendingFrame = m; return; }
     if (m.t === "doc") { applyDoc(m.inspect); resolveRef(m, null); return; }
-    if (m.t === "ok") { resolveRef(m, m.result); if (m.openMs != null) { toast("打开完成 " + m.openMs + " ms", "ok"); } return; }
-    if (m.t === "saved") { toast("已保存到 " + m.displayPath + "（" + (m.size / 1024).toFixed(0) + " KB）", "ok"); resolveRef(m, m); return; }
+    if (m.t === "ok") { resolveRef(m, m.result !== undefined ? m.result : m); if (m.openMs != null) { toast("打开完成 " + m.openMs + " ms", "ok"); } return; }
+    if (m.t === "saved") { toast("已保存到 " + (m.displayPath || m.path || "NAS") + (m.size ? "（" + (m.size / 1024).toFixed(0) + " KB）" : ""), "ok"); resolveRef(m, m); return; }
     if (m.t === "err") { const e = new Error(m.message || m.code); e.code = m.code; if (!rejectRef(m, e)) toast("错误：" + m.message, "err"); return; }
   }
   function resolveRef(m, val) {
@@ -439,14 +451,25 @@
   }
   // ---------- 图层面板 ----------
   function layerThumb(cv, id) {
-    // v2：合成图縮略（引擎未提供每层缩略渲染；有帧时给活跃层画合成示意）。
-    // 空层（bounds 全零）画对角线占位，有内容的层把当前视口帧缩小画入。
+    // 缩略图策略（诚实展示）：用层的 bounds 在文档比例框内画位置示意；
+    // 空层（bounds 全零或隐藏）画斜线占位。不画合成帧（会误导为层内容）。
     const ctx = cv.getContext("2d"); ctx.clearRect(0, 0, cv.width, cv.height);
     const meta = S.layers.find((l) => l.id === id);
     const b = meta && meta.bounds;
     const empty = !b || b[2] <= 0 || b[3] <= 0;
-    if (empty) { ctx.strokeStyle = "#444"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, cv.height); ctx.lineTo(cv.width, 0); ctx.stroke(); return; }
-    if (S.frame) try { ctx.drawImage(S.frame, 0, 0, cv.width, cv.height); } catch (_) {}
+    // 文档比例底（深色）
+    ctx.fillStyle = "#191919"; ctx.fillRect(0, 0, cv.width, cv.height);
+    if (empty) {
+      ctx.strokeStyle = "#3a3a3a"; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(2, cv.height - 2); ctx.lineTo(cv.width - 2, 2); ctx.stroke();
+      ctx.strokeStyle = "rgba(255,255,255,.2)"; ctx.strokeRect(.5, .5, cv.width - 1, cv.height - 1);
+      return;
+    }
+    const sx = S.docW || 1, sy = S.docH || 1;
+    const sc = Math.min(cv.width / sx, cv.height / sy) * 0.92;
+    const ox = (cv.width - sx * sc) / 2, oy = (cv.height - sy * sc) / 2;
+    const x = ox + (b[0] || 0) * sc, y = oy + (b[1] || 0) * sc, w = Math.max(2, b[2] * sc), h = Math.max(2, b[3] * sc);
+    ctx.fillStyle = "rgba(96,165,250,.75)"; ctx.fillRect(x, y, w, h);
     ctx.strokeStyle = "rgba(255,255,255,.25)"; ctx.strokeRect(.5, .5, cv.width - 1, cv.height - 1);
   }
   function renderLayers(layers) {
@@ -454,10 +477,10 @@
     els.layers.textContent = "";
     const list = [...layers].reverse(); // 顶层在上
     for (const l of list) {
-      const row = document.createElement("div"); row.className = "layer" + (l.id === S.activeLayer ? " active" : ""); row.dataset.id = l.id;
-      const eye = document.createElement("span"); eye.className = "eye" + (l.visible !== false ? " on" : ""); eye.textContent = l.visible !== false ? "◉" : "○";
+      const row = document.createElement("div"); row.className = "layer" + (l.id === S.activeLayer ? " active" : "") + (l.visible === false ? " hidden" : ""); row.dataset.id = l.id;
+      const eye = document.createElement("span"); eye.className = "eye" + (l.visible !== false ? " on" : ""); eye.textContent = ""; // 视觉由 CSS ::before 画（圆点=可见/空心=隐藏），避免 emoji 字体差异 eye.title = l.visible !== false ? "点击隐藏图层" : "点击显示图层";
       eye.onclick = (e) => { e.stopPropagation(); exec("layer.setProps", { layer: l.id, visible: l.visible === false }); };
-      const th = document.createElement("canvas"); th.className = "thumb"; th.width = 36; th.height = 28; layerThumb(th, l.id);
+      const th = document.createElement("canvas"); th.className = "thumb"; th.width = 36; th.height = 28; layerThumb(th, l.id); th.title = (l.name || "Layer") + "（" + (l.kind || "layer") + "）";
       const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = l.name || ("Layer " + l.id); const k = document.createElement("span"); k.className = "kind"; k.textContent = l.kind || ""; nm.appendChild(k);
       const op = document.createElement("span"); op.className = "op"; op.textContent = Math.round((l.opacity ?? 1) * 100) + "%";
       row.append(eye, th, nm, op);
@@ -559,7 +582,7 @@
   wrap.addEventListener("pointermove", (e) => {
     const [px, py] = evPos(e);
     brushEl.style.left = px + "px"; brushEl.style.top = py + "px";
-    const bs = Math.max(2, S.brushSize * S.zoom * S.frameDownscale);
+    const bs = Math.max(2, S.brushSize * S.zoom / S.frameDownscale);
     brushEl.style.width = bs + "px"; brushEl.style.height = bs + "px";
     if (S.panning) { S.panX = S.panning.px + (px - S.panning.x); S.panY = S.panning.py + (py - S.panning.y); draw(); return; }
     if (S.stroke) {
