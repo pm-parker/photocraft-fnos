@@ -39,6 +39,39 @@
   #right { background:var(--panel); border-left:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
   #right h3 { margin:0; padding:8px 10px; font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.5px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; }
   #right h3 button { padding:1px 6px; font-size:11px; }
+  #tabs { display:flex; border-bottom:1px solid var(--line); flex:none; }
+  #tabs .tab { flex:1; background:none; border:none; border-bottom:2px solid transparent; color:var(--muted); padding:8px 0; font:inherit; font-size:12px; cursor:pointer; }
+  #tabs .tab:hover { color:var(--fg); }
+  #tabs .tab.on { color:var(--fg); border-bottom-color:var(--acc); font-weight:600; }
+  #right .pane { display:none; flex:1; flex-direction:column; min-height:0; }
+  #right .pane.on { display:flex; }
+  .lbtns { display:flex; gap:4px; padding:6px 8px; border-bottom:1px solid var(--line); flex:none; flex-wrap:wrap; }
+  .lbtns button { background:var(--panel2); color:var(--fg); border:1px solid var(--line); border-radius:5px; padding:3px 8px; font:inherit; font-size:11px; cursor:pointer; }
+  .lbtns button:hover { border-color:var(--acc); }
+  #lprops { border-top:1px solid var(--line); padding:8px 10px; display:flex; flex-direction:column; gap:6px; flex:none; }
+  #lprops label { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); }
+  #lprops input[type=range] { flex:1; }
+  #lprops .val { min-width:38px; text-align:right; font-variant-numeric:tabular-nums; }
+  #adjbtns { display:grid; grid-template-columns:1fr 1fr; gap:5px; padding:8px; flex:none; }
+  #adjbtns button { background:var(--panel2); color:var(--fg); border:1px solid var(--line); border-radius:5px; padding:6px 4px; font:inherit; font-size:12px; cursor:pointer; }
+  #adjbtns button:hover { border-color:var(--acc); }
+  #adjbtns button.on { background:#1e3a8a; border-color:var(--acc); }
+  #adjtype { padding:8px 10px 0; font-size:12px; color:var(--muted); }
+  #adjbody { flex:1; overflow:auto; padding:10px; border-top:1px solid var(--line); }
+  #adjbody .hint { font-size:11px; color:var(--muted); line-height:1.6; }
+  #adjbody .arow { display:flex; align-items:center; gap:8px; margin-bottom:8px; font-size:12px; }
+  #adjbody .arow .alab { min-width:64px; color:var(--muted); }
+  #adjbody .arow input[type=range] { flex:1; }
+  #adjbody .arow .aval { min-width:44px; text-align:right; font-variant-numeric:tabular-nums; }
+  #adjbody .abtns { display:flex; gap:8px; margin-top:10px; }
+  #histlist { flex:1; overflow:auto; min-height:60px; }
+  #snaptitle { padding:6px 10px; font-size:11px; color:var(--muted); border-top:1px solid var(--line); border-bottom:1px solid var(--line); flex:none; }
+  #snaplist { max-height:120px; overflow:auto; flex:none; }
+  .hrow { display:flex; align-items:center; gap:8px; padding:5px 10px; border-bottom:1px solid #2f2f2f; cursor:pointer; font-size:12px; }
+  .hrow:hover { background:var(--panel2); }
+  .hrow.cur { background:#1e3a8a; }
+  .hrow .hno { color:var(--muted); font-size:10px; min-width:18px; font-variant-numeric:tabular-nums; }
+  .hrow.snap { color:#d6d6a8; }
   #layers { flex:1; overflow:auto; min-height:80px; }
   .layer { display:flex; align-items:center; gap:8px; padding:6px 10px; border-bottom:1px solid #2f2f2f; cursor:pointer; }
   .layer:hover { background:var(--panel2); }
@@ -101,12 +134,66 @@
     <div id="cmd"><input id="cmdq" placeholder="搜索命令…（例如 brightness、rotate、crop）"><ul id="cmdlist"></ul><div class="params" id="cmdparams"><div class="hint" id="cmdhint"></div><textarea id="cmdjson" spellcheck="false">{}</textarea><div class="row"><button id="cmdrun">执行</button></div></div></div>
   </div>
   <div id="right">
-    <h3>图层 <button id="undo" title="撤销 (Ctrl+Z)">↶</button><button id="redo" title="重做 (Ctrl+Shift+Z)">↷</button></h3>
-    <div id="layers"><div class="layer" style="color:var(--muted)">打开文档后显示图层</div></div>
-    <h3>属性</h3>
+    <div id="tabs">
+      <button class="tab on" data-tab="layers">图层</button>
+      <button class="tab" data-tab="adjust">调整</button>
+      <button class="tab" data-tab="history">历史</button>
+    </div>
+    <div class="pane on" id="pane-layers">
+      <div class="lbtns">
+        <button id="ly-new" title="新建图层">＋层</button>
+        <button id="ly-group" title="新建编组">＋组</button>
+        <button id="ly-dup" title="复制图层">复制</button>
+        <button id="ly-del" title="删除图层">删除</button>
+        <button id="ly-up" title="上移一层">↑</button>
+        <button id="ly-down" title="下移一层">↓</button>
+        <button id="ly-merge" title="向下合并">合并</button>
+      </div>
+      <div id="layers"><div class="layer" style="color:var(--muted)">打开文档后显示图层</div></div>
+      <div id="lprops">
+        <label>不透明度 <input type="range" id="opacity" min="0" max="100" value="100"><span class="val" id="opacityv">100%</span></label>
+        <label>混合模式 <select id="blend" style="background:#111;color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:2px"></select></label>
+        <label>名称 <input type="text" id="lyname" style="background:#111;color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:2px 6px;flex:1"><button id="lyrename" style="margin-left:4px">改名</button></label>
+      </div>
+    </div>
+    <div class="pane" id="pane-adjust">
+      <div id="adjtype">选择调整类型</div>
+      <div id="adjbtns">
+        <button data-adj="brightnessContrast">亮度/对比度</button>
+        <button data-adj="levels">色阶</button>
+        <button data-adj="curves">曲线</button>
+        <button data-adj="exposure">曝光度</button>
+        <button data-adj="vibrance">自然饱和度</button>
+        <button data-adj="hueSaturation">色相/饱和度</button>
+        <button data-adj="colorBalance">色彩平衡</button>
+        <button data-adj="blackWhite">黑白</button>
+        <button data-adj="photoFilter">照片滤镜</button>
+        <button data-adj="channelMixer">通道混合器</button>
+        <button data-adj="posterize">色调分离</button>
+        <button data-adj="threshold">阈值</button>
+        <button data-adj="invert">反相</button>
+        <button data-adj="desaturate">去色</button>
+        <button data-adj="autoTone">自动色调</button>
+        <button data-adj="autoContrast">自动对比度</button>
+        <button data-adj="shadowsHighlights">阴影/高光</button>
+      </div>
+      <div id="adjbody">
+        <div class="hint">点击类型即应用：无参的（反相/去色/自动）直接生效；带参的生成滑块面板再「应用」。作用对象：<strong>当前选中图层</strong>（无选中时部分命令需先选层）。误操作 Ctrl+Z 撤销。</div>
+      </div>
+    </div>
+    <div class="pane" id="pane-history">
+      <div class="lbtns">
+        <button id="hs-snap" title="把当前状态存为快照">快照</button>
+        <button id="hs-back" title="后退一步">← 后退</button>
+        <button id="hs-fwd" title="前进一步">前进 →</button>
+      </div>
+      <div id="histlist"><div class="layer" style="color:var(--muted)">打开文档后显示历史</div></div>
+      <div id="snaptitle">快照（点击回到，引擎内保留）</div>
+      <div id="snaplist"></div>
+    </div>
+    <h3 style="display:none">图层</h3>
+    <h3 style="display:none">属性</h3>
     <div id="props">
-      <label>不透明度 <input type="range" id="opacity" min="0" max="100" value="100"><span class="val" id="opacityv">100%</span></label>
-      <label>混合 <select id="blend" style="background:#111;color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:2px"></select></label>
       <label>画笔大小 <input type="range" id="bsize" min="1" max="300" value="24"><span class="val" id="bsizev">24</span></label>
       <label>颜色 <input type="color" id="color" value="#ffffff"><span class="val" id="colorv">#ffffff</span></label>
     </div>
@@ -143,7 +230,8 @@
   const els = { docname: $("docname"), rev: $("rev"), rtt: $("rtt"), wsdot: $("wsdot"), wstext: $("wstext"), empty: $("empty"),
     layers: $("layers"), props: $("props"), opacity: $("opacity"), opacityv: $("opacityv"), blend: $("blend"), bsize: $("bsize"), bsizev: $("bsizev"),
     color: $("color"), colorv: $("colorv"), docsize: $("docsize"), cursize: $("cursize"), zoom: $("zoom"), toast: $("toast"), progress: $("progress"),
-    ptext: $("ptext"), pbar: $("pbar"), cmd: $("cmd"), cmdq: $("cmdq"), cmdlist: $("cmdlist"), cmdparams: $("cmdparams"), cmdhint: $("cmdhint"), cmdjson: $("cmdjson"), cmdrun: $("cmdrun"), openpath: $("openpath"), openbtn: $("openbtn") };
+    ptext: $("ptext"), pbar: $("pbar"), cmd: $("cmd"), cmdq: $("cmdq"), cmdlist: $("cmdlist"), cmdparams: $("cmdparams"), cmdhint: $("cmdhint"), cmdjson: $("cmdjson"), cmdrun: $("cmdrun"), openpath: $("openpath"), openbtn: $("openbtn"),
+    lprops: $("lprops"), lyname: $("lyname"), histlist: $("histlist"), snaplist: $("snaplist"), adjbody: $("adjbody") };
 
   // ---------- 状态 ----------
   const S = {
@@ -345,17 +433,31 @@
     if (ins.width) { S.docW = ins.width; S.docH = ins.height; els.docsize.textContent = ins.width + " × " + ins.height + " px"; }
     if (ins.undo) { $("tb-undo").disabled = !ins.undo.canUndo; $("tb-redo").disabled = !ins.undo.canRedo; }
     if (ins.layers) renderLayers(ins.layers);
+    if (ins.history) renderHistory(ins.history, ins);
+    if (ins.snapshots) renderSnapshots(ins.snapshots);
     if (ins.activeLayer != null) S.activeLayer = ins.activeLayer;
+  }
+  // ---------- 图层面板 ----------
+  function layerThumb(cv, id) {
+    // v2：合成图縮略（引擎未提供每层缩略渲染；有帧时给活跃层画合成示意）。
+    // 空层（bounds 全零）画对角线占位，有内容的层把当前视口帧缩小画入。
+    const ctx = cv.getContext("2d"); ctx.clearRect(0, 0, cv.width, cv.height);
+    const meta = S.layers.find((l) => l.id === id);
+    const b = meta && meta.bounds;
+    const empty = !b || b[2] <= 0 || b[3] <= 0;
+    if (empty) { ctx.strokeStyle = "#444"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, cv.height); ctx.lineTo(cv.width, 0); ctx.stroke(); return; }
+    if (S.frame) try { ctx.drawImage(S.frame, 0, 0, cv.width, cv.height); } catch (_) {}
+    ctx.strokeStyle = "rgba(255,255,255,.25)"; ctx.strokeRect(.5, .5, cv.width - 1, cv.height - 1);
   }
   function renderLayers(layers) {
     S.layers = layers;
-    els.layers.innerHTML = "";
+    els.layers.textContent = "";
     const list = [...layers].reverse(); // 顶层在上
     for (const l of list) {
       const row = document.createElement("div"); row.className = "layer" + (l.id === S.activeLayer ? " active" : ""); row.dataset.id = l.id;
       const eye = document.createElement("span"); eye.className = "eye" + (l.visible !== false ? " on" : ""); eye.textContent = l.visible !== false ? "◉" : "○";
       eye.onclick = (e) => { e.stopPropagation(); exec("layer.setProps", { layer: l.id, visible: l.visible === false }); };
-      const th = document.createElement("canvas"); th.className = "thumb"; th.width = 36; th.height = 28; if (l.id === S.activeLayer && S.frame) th.getContext("2d").drawImage(S.frame, 0, 0, 36, 28);
+      const th = document.createElement("canvas"); th.className = "thumb"; th.width = 36; th.height = 28; layerThumb(th, l.id);
       const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = l.name || ("Layer " + l.id); const k = document.createElement("span"); k.className = "kind"; k.textContent = l.kind || ""; nm.appendChild(k);
       const op = document.createElement("span"); op.className = "op"; op.textContent = Math.round((l.opacity ?? 1) * 100) + "%";
       row.append(eye, th, nm, op);
@@ -363,11 +465,49 @@
       els.layers.appendChild(row);
     }
     const act = layers.find((l) => l.id === S.activeLayer);
-    if (act) { els.props.classList.add("show"); els.opacity.value = Math.round((act.opacity ?? 1) * 100); els.opacityv.textContent = els.opacity.value + "%"; els.blend.value = act.blend || "normal"; }
+    if (act) {
+      els.props.classList.add("show"); els.lprops.classList.add("show");
+      els.opacity.value = Math.round((act.opacity ?? 1) * 100); els.opacityv.textContent = els.opacity.value + "%";
+      const bl = (act.blend || "Normal").toLowerCase();
+      if ([...els.blend.options].some((o) => o.value === bl)) els.blend.value = bl;
+      if (document.activeElement !== els.lyname) els.lyname.value = act.name || "";
+    } else { els.lprops.classList.remove("show"); }
   }
   function selectLayer(id) {
-    exec("layer.select", { layer: id }, { render: false });
-    S.activeLayer = id; renderLayers(S.layers);
+    if (id === S.activeLayer) return;
+    S.activeLayer = id;
+    exec("layer.select", { layer: id }, { render: false }).catch(() => {});
+    renderLayers(S.layers); // 本地先高亮；引擎回的 doc 会再刷一次
+  }
+  // ---------- 历史面板 ----------
+  function renderHistory(names, ins) {
+    // names: ["Open", "Master Opacity Change", …] 最后一项是当前状态；canUndo/canRedo 控制后退/前进钮
+    S.historyNames = names; S.histCur = names.length - 1;
+    els.histlist.textContent = "";
+    names.forEach((nm, i) => {
+      const row = document.createElement("div"); row.className = "hrow" + (i === S.histCur ? " cur" : ""); row.dataset.i = i;
+      const no = document.createElement("span"); no.className = "hno"; no.textContent = i === 0 ? "" : i;
+      const lb = document.createElement("span"); lb.className = "hlb"; lb.textContent = nm;
+      row.append(no, lb);
+      row.title = i === S.histCur ? "当前状态（点击其它步骤可跳转，之后的操作被丢弃）" : "点击跳转到此步骤";
+      row.onclick = () => { if (i !== S.histCur) exec("history.selectState", { state: i }); };
+      els.histlist.appendChild(row);
+    });
+    $("hs-back").disabled = !ins || !ins.canUndo; $("hs-fwd").disabled = !ins || !ins.canRedo;
+  }
+  function renderSnapshots(snaps) {
+    S.snapshots = snaps;
+    els.snaplist.textContent = "";
+    for (const sp of snaps) {
+      const row = document.createElement("div"); row.className = "hrow snap";
+      const lb = document.createElement("span"); lb.className = "hlb"; lb.style.flex = "1"; lb.textContent = "📦 " + sp.name;
+      const del = document.createElement("span"); del.className = "eye"; del.textContent = "✕"; del.title = "删除快照";
+      del.onclick = (e) => { e.stopPropagation(); if (confirm("删除快照「" + sp.name + "」？")) exec("history.deleteSnapshot", { snapshot: sp.id }, { render: false }); };
+      row.append(lb, del);
+      row.title = "点击回到此快照";
+      row.onclick = () => exec("history.selectSnapshot", { snapshot: sp.id });
+      els.snaplist.appendChild(row);
+    }
   }
   const BLENDS = ["normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"];
   for (const b of BLENDS) { const o = document.createElement("option"); o.value = b; o.textContent = b; els.blend.appendChild(o); }
@@ -464,12 +604,123 @@
   // ---------- 属性面板 ----------
   els.opacity.oninput = () => { els.opacityv.textContent = els.opacity.value + "%"; };
   els.opacity.onchange = () => { if (S.activeLayer != null) exec("layer.setProps", { layer: S.activeLayer, opacity: Number(els.opacity.value) / 100 }); };
-  els.blend.onchange = () => { if (S.activeLayer != null) exec("layer.setProps", { layer: S.activeLayer, blend: els.blend.value }); };
+  els.blend.onchange = () => { if (S.activeLayer != null) exec("layer.setProps", { layer: S.activeLayer, blend: capBlend(els.blend.value) }); };
+  $("lyrename").onclick = () => { const v = els.lyname.value.trim(); if (v && S.activeLayer != null) exec("layer.setProps", { layer: S.activeLayer, name: v }, { render: false }); };
+  els.lyname.onkeydown = (e) => { if (e.key === "Enter") $("lyrename").click(); };
   els.bsize.oninput = () => { S.brushSize = Number(els.bsize.value); els.bsizev.textContent = S.brushSize; };
   els.color.oninput = () => { S.fg = els.color.value; els.colorv.textContent = S.fg; };
   els.openbtn.onclick = () => openDoc(els.openpath.value);
   els.openpath.onkeydown = (e) => { if (e.key === "Enter") openDoc(els.openpath.value); };
-  $("undo").onclick = () => exec("edit.undo", {}); $("redo").onclick = () => exec("edit.redo", {});
+
+  // ---------- 图层操作按钮 ----------
+  $("ly-new").onclick = () => exec("layer.new.layer", {});
+  $("ly-group").onclick = () => exec("layer.new.group", {});
+  $("ly-dup").onclick = () => exec("layer.duplicate", {});
+  $("ly-del").onclick = () => exec("layer.delete", {});
+  $("ly-up").onclick = () => exec("layer.arrange.bringForward", {});
+  $("ly-down").onclick = () => exec("layer.arrange.sendBackward", {});
+  $("ly-merge").onclick = () => exec("layer.mergeDown", {});
+
+  // ---------- 面板 Tab ----------
+  for (const b of document.querySelectorAll("#tabs .tab")) {
+    b.onclick = () => {
+      for (const t of document.querySelectorAll("#tabs .tab")) t.classList.toggle("on", t === b);
+      for (const p of document.querySelectorAll("#right .pane")) p.classList.toggle("on", p.id === "pane-" + b.dataset.tab);
+    };
+  }
+
+  // ---------- 历史按钮 ----------
+  $("hs-back").onclick = () => exec("history.stepBackward", {});
+  $("hs-fwd").onclick = () => exec("history.stepForward", {});
+  $("hs-snap").onclick = () => { const n = prompt("快照名称", "快照 " + ((S.snapshots || []).length)); if (n) exec("history.newSnapshot", { name: n }, { render: false }); };
+
+  // ---------- 调整面板（schema 驱动的滑块工厂） ----------
+  const capBlend = (v) => (v ? v.charAt(0).toUpperCase() + v.slice(1) : v); // 引擎要 "Multiply" 形态
+  const ADJ = [
+    { kind: "brightnessContrast", label: "亮度/对比度", fields: [
+      { k: "brightness", lab: "亮度", min: -150, max: 150, def: 0 }, { k: "contrast", lab: "对比度", min: -50, max: 100, def: 0 }] },
+    { kind: "levels", label: "色阶", fields: [
+      { k: "inBlack", lab: "黑场", min: 0, max: 253, def: 0 }, { k: "gamma", lab: "中间调", min: 0.01, max: 9.99, step: 0.01, def: 1 },
+      { k: "inWhite", lab: "白场", min: 2, max: 255, def: 255 }, { k: "outBlack", lab: "输出黑", min: 0, max: 255, def: 0 },
+      { k: "outWhite", lab: "输出白", min: 0, max: 255, def: 255 }] },
+    { kind: "exposure", label: "曝光度", fields: [
+      { k: "exposure", lab: "曝光", min: -20, max: 20, step: 0.1, def: 0 }, { k: "offset", lab: "偏移", min: -0.5, max: 0.5, step: 0.01, def: 0 },
+      { k: "gamma", lab: "灰系数", min: 0.01, max: 9.99, step: 0.01, def: 1 }] },
+    { kind: "vibrance", label: "自然饱和度", fields: [
+      { k: "vibrance", lab: "自然饱和", min: -100, max: 100, def: 0 }, { k: "saturation", lab: "饱和度", min: -100, max: 100, def: 0 },
+      { k: "temperature", lab: "色温", min: -100, max: 100, def: 0 }, { k: "tint", lab: "色调", min: -100, max: 100, def: 0 }] },
+    { kind: "hueSaturation", label: "色相/饱和度", fields: [
+      { k: "hue", lab: "色相", min: -180, max: 180, def: 0 }, { k: "saturation", lab: "饱和度", min: -100, max: 100, def: 0 },
+      { k: "lightness", lab: "明度", min: -100, max: 100, def: 0 }] },
+    { kind: "photoFilter", label: "照片滤镜", fields: [
+      { k: "filter", lab: "滤镜", type: "select", opts: ["warming85", "warming81", "cooling80", "cooling82", "red", "orange", "yellow", "green", "cyan", "blue", "violet", "magenta", "sepia", "deepRed", "deepBlue", "underwater"], def: "warming85" },
+      { k: "density", lab: "浓度", min: 0, max: 100, def: 25 }, { k: "preserveLuminosity", lab: "保留明度", type: "check", def: true }] },
+    { kind: "posterize", label: "色调分离", fields: [{ k: "levels", lab: "色阶数", min: 2, max: 255, def: 4 }] },
+    { kind: "threshold", label: "阈值", fields: [{ k: "level", lab: "阈值", min: 1, max: 255, def: 128 }] },
+    { kind: "shadowsHighlights", label: "阴影/高光", fields: [
+      { k: "shadowAmount", lab: "阴影量", min: 0, max: 100, def: 35 }, { k: "highlightAmount", lab: "高光量", min: 0, max: 100, def: 0 }] },
+    { kind: "curves", label: "曲线（简版）", fields: [
+      { k: "points", lab: "曲线点", type: "text", def: "[[0,0],[255,255]]", hint: "[[入,出],…] 0..255，例：[[0,0],[128,150],[255,255]]" }] },
+  ];
+  const ADJ_NOARG = [
+    { kind: "invert", label: "反相" }, { kind: "desaturate", label: "去色" },
+    { kind: "autoTone", label: "自动色调" }, { kind: "autoContrast", label: "自动对比度" },
+  ];
+  let adjSel = null;
+  for (const b of document.querySelectorAll("#adjbtns button")) {
+    b.onclick = () => {
+      const kind = b.dataset.adj;
+      const noarg = ADJ_NOARG.find((x) => x.kind === kind);
+      if (noarg) { exec("image.adjustments." + kind, {}); markAdj(null); return; }
+      const def = ADJ.find((x) => x.kind === kind);
+      if (!def) { toast("该类型在 P0 暂未配置面板", "err"); return; }
+      markAdj(b); buildAdjForm(def);
+    };
+  }
+  function markAdj(btn) {
+    adjSel = btn;
+    for (const b of document.querySelectorAll("#adjbtns button")) b.classList.toggle("on", b === btn);
+    if (!btn) els.adjbody.innerHTML = '<div class="hint">点击类型即应用：无参的（反相/去色/自动）直接生效；带参的生成滑块面板再「应用」。误操作 Ctrl+Z 撤销。</div>';
+  }
+  function buildAdjForm(def) {
+    els.adjbody.textContent = "";
+    const title = document.createElement("div"); title.style.cssText = "font-weight:600;margin-bottom:10px"; title.textContent = def.label;
+    els.adjbody.appendChild(title);
+    const params = {};
+    for (const f of def.fields) {
+      params[f.k] = f.def;
+      const row = document.createElement("div"); row.className = "arow";
+      const lab = document.createElement("span"); lab.className = "alab"; lab.textContent = f.lab;
+      if (f.type === "select") {
+        const sel = document.createElement("select"); sel.style.cssText = "flex:1;background:#111;color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:2px";
+        for (const o of f.opts) { const op = document.createElement("option"); op.value = o; op.textContent = o; sel.appendChild(op); }
+        sel.value = f.def; sel.onchange = () => { params[f.k] = sel.value; };
+        row.append(lab, sel);
+      } else if (f.type === "check") {
+        const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = !!f.def; cb.onchange = () => { params[f.k] = cb.checked; };
+        row.append(cb, lab);
+      } else if (f.type === "text") {
+        const inp = document.createElement("input"); inp.type = "text"; inp.value = f.def; inp.style.cssText = "flex:1;background:#111;color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:2px 6px";
+        inp.oninput = () => { params[f.k] = inp.value; };
+        if (f.hint) row.title = f.hint;
+        row.append(lab, inp);
+      } else {
+        const rng = document.createElement("input"); rng.type = "range"; rng.min = f.min; rng.max = f.max; rng.step = f.step || 1; rng.value = f.def;
+        const val = document.createElement("span"); val.className = "aval"; val.textContent = f.def;
+        rng.oninput = () => { val.textContent = rng.value; params[f.k] = Number(rng.value); };
+        row.append(lab, rng, val);
+      }
+      els.adjbody.appendChild(row);
+    }
+    const btns = document.createElement("div"); btns.className = "abtns";
+    const apply = document.createElement("button"); apply.textContent = "应用"; apply.className = "primary"; apply.style.cssText = "flex:1;background:var(--acc);color:#fff;border:none;border-radius:6px;padding:8px;cursor:pointer;font:inherit";
+    apply.onclick = () => { exec("image.adjustments." + def.kind, params); };
+    const reset = document.createElement("button"); reset.textContent = "重置"; reset.style.cssText = "flex:1;background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px;cursor:pointer;font:inherit";
+    reset.onclick = () => { markAdj(null); };
+    btns.append(apply, reset);
+    els.adjbody.appendChild(btns);
+  }
+  els.adjbody.addEventListener("change", (e) => { if (e.target && e.target.tagName === "SELECT") e.target.style.color = "var(--fg)"; });
 
   // ---------- 命令面板 ----------
   async function openCmd() {

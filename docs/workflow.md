@@ -43,9 +43,11 @@ git add -A && git commit -m "..." && git push origin main
 | `test-studio-local.py`（WS 协议：open/exec/render/save） | **测试机** | 真引擎 `bin/photocraft-cli` + 夹具 PSD（`/vol1/1000/Photos/45.psd`） |
 | 门禁 `check.sh` | 本地 | 本地无引擎时 Studio 项自动 SKIP（不是失败） |
 
-Studio 协议回归在测试机手动跑（部署后抽查）：
+Studio 协议回归在测试机跑（部署后抽查）：
 ```bash
-scripts/fnos-sudo.sh test 'cd /vol1/@appcenter/photocraft && sudo -n true 2>/dev/null; PC_TEST_SOCK=/tmp/pc-test.sock ... '  # 见 test-studio-local.py 头注释
+scp scripts/pc-ws-probe.py test:/tmp/
+ssh test 'PROBE_UID=1000 python3 /tmp/pc-ws-probe.py /vol1/@appcenter/photocraft/app.sock /vol1/1000/Photos/45.psd'
+# 全绿标准：101 → ready → open ok（<1s）→ 首帧 push（<2s）→ exec/render/inspect ok
 ```
 
 ## 构建注意
@@ -69,6 +71,8 @@ scripts/fnos-sudo.sh test 'cd /vol1/@appcenter/photocraft && sudo -n true 2>/dev
 | `*.part-*` 必须无 Content-Encoding + immutable；`parts.txt`/loader 必须 no-cache | 上游 HOSTING.md 约束，server 回归覆盖 |
 | WebSocket 经反代 + fnOS 网关 + trim_http_cgi 三跳 | 已验证全通（Upgrade 透传 + X-Trim-Userid 注入）；ws-test.html 可随时复验 |
 | heredoc 喂 `bash -s` 时 `sudo -S` 会吃掉 stdin | 远程脚本一律走 `fnos-sudo.sh` 单命令形态 |
+| `pkill -f` 模式含自己命令行时会自杀 | 先 `pgrep -f` 取 pid 再 kill（ PID 列表排除 $$） |
+| 直连 app.sock 探 WS 必须：完整握手 + 网关前缀 + `X-Trim-Userid` + 按 ref 等应答 | 用 `scripts/pc-ws-probe.py`（现成探针），别手搓 |
 | 大段编辑 JS/HTML 后 | **必须 `check.sh` 再部署**（studio.html 两次语法翻车的根因） |
 
 ## 发布清单（发版时）

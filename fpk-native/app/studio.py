@@ -96,6 +96,7 @@ class StudioSession:
             self.tx.put_text("pong")
             return
         if t in ("open", "exec", "render", "inspect", "save", "close"):
+            self._log("studio_trace handle t=%s ref=%r pending_locked=%s" % (t, ref, self.pending.locked()))
             threading.Thread(target=self._work, args=(t, ref, msg), daemon=True).start()
             return
         self.send_json({"t": "err", "ref": ref, "code": "bad_type", "message": "unknown message type %r" % t})
@@ -170,9 +171,12 @@ class StudioSession:
     _last_rev = -1
 
     def _push_doc(self):
+        self._log("studio_trace _push_doc enter")
         ins = self.session.call("doc.inspect")
+        self._log("studio_trace _push_doc inspect_ok rev=%s" % ins.get("revision"))
         self._last_rev = ins.get("revision", -1)
         self.send_json({"t": "doc", "inspect": ins})
+        self._log("studio_trace _push_doc sent")
 
     def _inspect(self, ref, msg):
         if not self.doc_open:

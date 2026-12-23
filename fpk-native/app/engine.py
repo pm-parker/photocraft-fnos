@@ -140,6 +140,7 @@ class Session:
             try:
                 stdin.write(json.dumps(req) + "\n")
                 stdin.flush()
+                self._log("engine_trace call %s sent id=%s" % (method, req["id"]))
             except (BrokenPipeError, OSError) as exc:
                 self._reap_locked()
                 raise EngineError("engine_gone", "engine pipe closed: %s" % exc) from exc
@@ -167,6 +168,7 @@ class Session:
                 raise EngineError("engine_gone", "engine exited: %s" % tail)
             try:
                 reply = json.loads(line)
+                self._log("engine_trace call %s ok id=%s" % (method, req["id"]))
             except ValueError as exc:
                 raise EngineError("bad_reply", "non-JSON engine reply: %r" % line[:120]) from exc
             if "error" in reply:

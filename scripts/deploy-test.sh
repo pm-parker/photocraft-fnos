@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 构建并部署到测试机（192.168.11.127）一条命令。
-# 用法：scripts/deploy-test.sh [version-suffix]
-#   默认部署 native 变体；可选参数为版本后缀（如 debug1 → manifest 临时改 0.27.0-debug1 便于识别）
+# 用法：scripts/deploy-test.sh [version-r]
+#   默认部署 native 变体；可选参数为版本 -r 后缀（必须纯数字，fnpack 要求 x.y.z-r，如 1 → 0.27.0-1）
 #
 # 流程：本地门禁（--fast）→ build → scp 到测试机 → uninstall+install（install-fpk 不升级）
 # 密码经 scripts/fnos-sudo.sh 的 stdin 通道，不落盘不进日志。
@@ -18,14 +18,14 @@ if [ -n "$SUFFIX" ]; then
   # 临时改版本号，构建完还原
   cp fpk-native/manifest /tmp/manifest.bak
   trap 'cp /tmp/manifest.bak fpk-native/manifest' EXIT
-  CUR=$(grep -oP '(?<=^version=)[\d.]+' fpk-native/manifest || true)
+  CUR=$(grep -oiP '^[[:space:]]*version[[:space:]]*=[[:space:]]*[\d.]+[[:space:]]*$' fpk-native/manifest | head -1 | grep -oP '[\d.]+' | head -1)
   [ -n "$CUR" ] || { echo "manifest 里没有 version=" >&2; exit 1; }
-  sed -i "s/^version=.*/version=${CUR}-${SUFFIX}/" fpk-native/manifest
+  sed -i -E "s/^[[:space:]]*version[[:space:]]*=.*$/version=${CUR}-${SUFFIX}/" fpk-native/manifest
 fi
 bash scripts/build.sh --variant native --skip-download
 FPK=$(ls -t dist/photocraft-*-signed.fpk | head -1)
 echo "产物：$FPK ($(du -h "$FPK" | cut -f1))"
-[ -n "$SUFFIX" ] && sed -i "s/^version=.*/version=${CUR}/" fpk-native/manifest
+[ -n "$SUFFIX" ] && sed -i -E "s/^[[:space:]]*version[[:space:]]*=.*$/version=${CUR}/" fpk-native/manifest
 trap - EXIT
 
 echo "=== 3/4 传输 ==="
