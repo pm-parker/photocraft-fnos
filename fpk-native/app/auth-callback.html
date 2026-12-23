@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PhotoCraft 授权回调</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #262626; color: #d8d8d8;
+      font: 14px system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { display: flex; align-items: center; justify-content: center; height: 100%; padding: 0 20px; text-align: center; }
+    p { max-width: 420px; line-height: 1.6; margin: 0; }
+  </style>
+</head>
+<body>
+<main><p id="msg">正在处理授权结果…</p></main>
+<script type="module">
+  // fnOS 路由授权回调页（openAppAuth + redirectUri）。
+  // 解析结果后用同源 postMessage 通知发起页（原页面可能是独立浏览器标签页），随后自关闭。
+  // 同域前提：统一网关保证本回调页与发起页在同一 origin（docs: api/calling）。
+  import { TrimApp } from "./fnos-sdk.js";
+
+  const msg = document.getElementById("msg");
+  try {
+    const sdk = new TrimApp({ appName: "photocraft" });
+    await sdk.ready();
+    const result = sdk.parseAppAuthCallback(window.location.href);
+    const payload = { type: "photocraft:auth-result", result };
+    if (window.opener && !window.opener.closed) {
+      window.opener.postMessage(payload, window.location.origin);
+      msg.textContent = "授权完成，正在返回 PhotoCraft…";
+      window.close();
+    } else if (window.parent && window.parent !== window) {
+      window.parent.postMessage(payload, window.location.origin);
+      msg.textContent = "授权完成，正在返回 PhotoCraft…";
+    } else {
+      // 没有发起页可通知（被浏览器当成新标签页）：把结果留在地址栏供手动返回
+      msg.textContent = "授权完成。请回到 PhotoCraft 页面刷新授权状态。";
+    }
+  } catch (err) {
+    msg.textContent = `授权结果处理失败：${err && err.message ? err.message : err}`;
+  }
+</script>
+</body>
+</html>

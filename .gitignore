@@ -17,3 +17,7 @@ scripts/.fnos-passwords.env
 # 构建时装入包内的静态站（不入库）
 fpk-native/app/www/
 fpk-native/app/__pycache__/
+
+# 引擎二进制（77MB musl 静态链接，由 scripts/build.sh 从上游 release 或 .cache/ 取，不入 git）
+fpk-native/app/bin/
+fpk-native/app/debug.log

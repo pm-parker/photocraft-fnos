@@ -1,0 +1,545 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PhotoCraft Studio</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#1e1e1e; --panel:#2b2b2b; --panel2:#333; --line:#3c3c3c; --fg:#e6e6e6; --muted:#9a9a9a; --acc:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; overflow:hidden; user-select:none; }
+  #app { display:grid; grid-template-rows:36px 1fr auto; grid-template-columns:1fr 260px; height:100%; }
+  #top { grid-column:1/3; display:flex; align-items:center; gap:6px; padding:0 10px; background:var(--panel); border-bottom:1px solid var(--line); }
+  #top .brand { font-weight:600; letter-spacing:.3px; margin-right:8px; }
+  #top .brand small { color:var(--muted); font-weight:400; margin-left:6px; }
+  #docname { color:var(--muted); max-width:40vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #status { margin-left:auto; display:flex; gap:14px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  #status .dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--warn); margin-right:5px; vertical-align:middle; }
+  #status .dot.ok { background:var(--ok); }
+  #status .dot.err { background:var(--err); }
+  #canvaswrap { position:relative; overflow:hidden; background:#111; cursor:crosshair; }
+  #viewport { position:absolute; inset:0; width:100%; height:100%; image-rendering:auto; }
+  #overlay { position:absolute; inset:0; pointer-events:none; }
+  #empty { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; color:var(--muted); background:var(--bg); z-index:5; }
+  #empty.hide { display:none; }
+  #empty h2 { margin:0; font-weight:500; color:var(--fg); font-size:18px; }
+  #empty p { margin:0; max-width:420px; text-align:center; }
+  #empty button, #top button, #layers button, #cmd button { background:var(--panel2); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit; }
+  #empty button:hover, #top button:hover:not(:disabled), #layers button:hover, #cmd button:hover { border-color:var(--acc); }
+  #empty button.primary { background:var(--acc); border-color:var(--acc); color:#fff; padding:8px 16px; font-weight:500; }
+  #empty button.primary:hover { filter:brightness(1.1); }
+  #top button:disabled { opacity:.4; cursor:default; }
+  #top button.on { border-color:var(--acc); background:#1e3a8a; }
+  #toolbar { display:flex; gap:4px; margin-left:8px; }
+  #toolbar .sep { width:1px; background:var(--line); margin:4px 4px; }
+  #toolbar button { padding:5px 8px; }
+  #toolbar button[data-tool] { width:32px; height:28px; display:grid; place-items:center; padding:0; }
+  #toolbar button svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  #toolbar button[data-tool].on { border-color:var(--acc); background:#1e3a8a; }
+  #right { background:var(--panel); border-left:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  #right h3 { margin:0; padding:8px 10px; font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.5px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; }
+  #right h3 button { padding:1px 6px; font-size:11px; }
+  #layers { flex:1; overflow:auto; min-height:80px; }
+  .layer { display:flex; align-items:center; gap:8px; padding:6px 10px; border-bottom:1px solid #2f2f2f; cursor:pointer; }
+  .layer:hover { background:var(--panel2); }
+  .layer.active { background:#1e3a8a; }
+  .layer .eye { width:18px; text-align:center; cursor:pointer; color:var(--muted); }
+  .layer .eye.on { color:var(--fg); }
+  .layer .thumb { width:36px; height:28px; background:#000; border:1px solid var(--line); flex:none; image-rendering:auto; }
+  .layer .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .layer .op { color:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; }
+  .layer .kind { color:var(--muted); font-size:10px; margin-left:4px; }
+  #props { border-top:1px solid var(--line); padding:8px 10px; display:none; }
+  #props.show { display:block; }
+  #props label { display:flex; align-items:center; gap:8px; margin:4px 0; color:var(--muted); }
+  #props input[type=range] { flex:1; }
+  #props input[type=color] { width:28px; height:22px; border:1px solid var(--line); padding:0; background:none; }
+  #props .val { width:40px; text-align:right; font-variant-numeric:tabular-nums; color:var(--fg); }
+  #bottom { grid-column:1/3; display:flex; align-items:center; gap:14px; padding:4px 10px; background:var(--panel); border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
+  #bottom .zoom { cursor:pointer; color:var(--fg); }
+  #toast { position:absolute; left:50%; bottom:24px; transform:translateX(-50%); background:#111; border:1px solid var(--line); padding:8px 14px; border-radius:8px; opacity:0; transition:opacity .2s; pointer-events:none; max-width:70vw; white-space:pre-wrap; z-index:9; }
+  #toast.show { opacity:1; }
+  #toast.err { border-color:var(--err); color:#fecaca; }
+  #toast.ok { border-color:var(--ok); color:#bbf7d0; }
+  #cmd { position:absolute; left:50%; top:46px; transform:translateX(-50%); width:min(560px,80vw); background:var(--panel); border:1px solid var(--line); border-radius:8px; box-shadow:0 10px 40px rgba(0,0,0,.5); display:none; z-index:10; overflow:hidden; }
+  #cmd.show { display:block; }
+  #cmd input { width:100%; padding:10px 12px; background:transparent; border:0; border-bottom:1px solid var(--line); color:var(--fg); font:inherit; outline:none; }
+  #cmd ul { list-style:none; margin:0; padding:4px; max-height:50vh; overflow:auto; }
+  #cmd li { padding:6px 10px; border-radius:5px; cursor:pointer; display:flex; justify-content:space-between; gap:12px; }
+  #cmd li.sel, #cmd li:hover { background:var(--panel2); }
+  #cmd li small { color:var(--muted); font-size:11px; }
+  #cmd .params { padding:10px 12px; border-top:1px solid var(--line); display:none; }
+  #cmd .params.show { display:block; }
+  #cmd .params textarea { width:100%; height:90px; background:#111; color:var(--fg); border:1px solid var(--line); border-radius:5px; padding:6px; font:12px ui-monospace,Menlo,Consolas,monospace; }
+  #cmd .params .hint { color:var(--muted); font-size:11px; margin:6px 0; white-space:pre-wrap; max-height:80px; overflow:auto; font-family:ui-monospace,Menlo,Consolas,monospace; }
+  #cmd .params .row { display:flex; gap:8px; justify-content:flex-end; margin-top:6px; }
+  #progress { position:absolute; top:10px; left:50%; transform:translateX(-50%); background:#111; border:1px solid var(--line); border-radius:8px; padding:6px 14px; display:none; z-index:8; }
+  #progress.show { display:block; }
+  #progress .bar { height:4px; background:var(--acc); border-radius:2px; margin-top:4px; transition:width .2s; }
+  #brush { position:absolute; pointer-events:none; border:1.5px solid rgba(255,255,255,.8); border-radius:50%; transform:translate(-50%,-50%); display:none; box-shadow:0 0 0 1px rgba(0,0,0,.5); z-index:5; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <div class="brand">PhotoCraft <small>Studio · NAS 引擎</small></div>
+    <div id="docname">未打开文档</div>
+    <div id="toolbar"></div>
+    <div id="status"><span id="rev">—</span><span id="rtt">—</span><span><span class="dot" id="wsdot"></span><span id="wstext">连接中…</span></span></div>
+  </div>
+  <div id="canvaswrap">
+    <canvas id="viewport"></canvas>
+    <canvas id="overlay"></canvas>
+    <div id="brush"></div>
+    <div id="empty">
+      <h2>PhotoCraft Studio</h2>
+      <p>文档在 NAS 上由 PhotoCraft 引擎处理，浏览器只负责显示与操作。<br>在飞牛文件管理器里右键图片 → <b>用 PhotoCraft 编辑</b>，或在下面输入 NAS 路径。</p>
+      <div style="display:flex;gap:8px"><input id="openpath" placeholder="/vol1/1000/Photos/xxx.psd" style="background:#111;border:1px solid var(--line);border-radius:6px;padding:8px 10px;color:var(--fg);width:320px"><button class="primary" id="openbtn">打开</button></div>
+      <p style="font-size:12px;color:var(--muted)">支持 PSD / XCF / ORA / PNG / JPEG / WebP / TIFF 等；大文件不受浏览器内存限制。</p>
+    </div>
+    <div id="progress"><span id="ptext">处理中…</span><div class="bar" id="pbar" style="width:0%"></div></div>
+    <div id="cmd"><input id="cmdq" placeholder="搜索命令…（例如 brightness、rotate、crop）"><ul id="cmdlist"></ul><div class="params" id="cmdparams"><div class="hint" id="cmdhint"></div><textarea id="cmdjson" spellcheck="false">{}</textarea><div class="row"><button id="cmdrun">执行</button></div></div></div>
+  </div>
+  <div id="right">
+    <h3>图层 <button id="undo" title="撤销 (Ctrl+Z)">↶</button><button id="redo" title="重做 (Ctrl+Shift+Z)">↷</button></h3>
+    <div id="layers"><div class="layer" style="color:var(--muted)">打开文档后显示图层</div></div>
+    <h3>属性</h3>
+    <div id="props">
+      <label>不透明度 <input type="range" id="opacity" min="0" max="100" value="100"><span class="val" id="opacityv">100%</span></label>
+      <label>混合 <select id="blend" style="background:#111;color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:2px"></select></label>
+      <label>画笔大小 <input type="range" id="bsize" min="1" max="300" value="24"><span class="val" id="bsizev">24</span></label>
+      <label>颜色 <input type="color" id="color" value="#ffffff"><span class="val" id="colorv">#ffffff</span></label>
+    </div>
+  </div>
+  <div id="bottom"><span id="docsize">—</span><span id="cursize">—</span><span class="zoom" id="zoom" title="点击适应窗口">100%</span><span id="hint">滚轮缩放 · 空格+拖动平移 · B 画笔 E 橡皮 M 移动 V 选层 · Ctrl+K 命令面板</span></div>
+</div>
+<div id="toast"></div>
+<script>
+"use strict";
+(() => {
+  // ---------- 工具栏定义 ----------
+  const TOOLS = [
+    { id: "move", key: "M", title: "移动 (M)", cmd: null },
+    { id: "brush", key: "B", title: "画笔 (B)", cmd: "paint.stroke" },
+    { id: "eraser", key: "E", title: "橡皮 (E)", cmd: "paint.stroke", erase: true },
+    { id: "pick", key: "V", title: "选择图层 (V)" },
+    { id: "zoom", key: "Z", title: "缩放 (Z)", cmd: null },
+    { id: "hand", key: "H", title: "抓手 (H)", cmd: null },
+  ];
+  const QUICK = [
+    { id: "undo", icon: "undo", title: "撤销 (Ctrl+Z)", act: () => exec("edit.undo", {}) },
+    { id: "redo", icon: "redo", title: "重做 (Ctrl+Shift+Z)", act: () => exec("edit.redo", {}) },
+    { sep: true },
+    { id: "fit", icon: "fit", title: "适应窗口 (Ctrl+0)", act: () => fitToWindow() },
+    { id: "cmd", icon: "cmd", title: "命令面板 (Ctrl+K) — 1040 条引擎命令", act: () => openCmd() },
+    { sep: true },
+    { id: "save", icon: "save", title: "导出到 NAS…", act: () => saveAs() },
+  ];
+
+  // ---------- DOM ----------
+  const $ = (id) => document.getElementById(id);
+  const wrap = $("canvaswrap"), vp = $("viewport"), ov = $("overlay"), brushEl = $("brush");
+  const vctx = vp.getContext("2d"), octx = ov.getContext("2d");
+  const els = { docname: $("docname"), rev: $("rev"), rtt: $("rtt"), wsdot: $("wsdot"), wstext: $("wstext"), empty: $("empty"),
+    layers: $("layers"), props: $("props"), opacity: $("opacity"), opacityv: $("opacityv"), blend: $("blend"), bsize: $("bsize"), bsizev: $("bsizev"),
+    color: $("color"), colorv: $("colorv"), docsize: $("docsize"), cursize: $("cursize"), zoom: $("zoom"), toast: $("toast"), progress: $("progress"),
+    ptext: $("ptext"), pbar: $("pbar"), cmd: $("cmd"), cmdq: $("cmdq"), cmdlist: $("cmdlist"), cmdparams: $("cmdparams"), cmdhint: $("cmdhint"), cmdjson: $("cmdjson"), cmdrun: $("cmdrun"), openpath: $("openpath"), openbtn: $("openbtn") };
+
+  // ---------- 状态 ----------
+  const S = {
+    ws: null, connected: false, uid: null, ready: false,
+    doc: null, docPath: null, docW: 0, docH: 0, rev: -1,
+    frame: null, frameSeq: 0, frameRev: -1, frameW: 0, frameH: 0, frameDownscale: 1,
+    zoom: 1, panX: 0, panY: 0, tool: "brush", fg: "#ffffff", brushSize: 24, erase: false,
+    layers: [], activeLayer: null, pending: new Map(), nextRef: 1, rttMs: 0,
+    stroke: null, lastSent: 0, inflight: false, queue: [], dirtyRender: false,
+    space: false, panning: null, cmdIndex: null, cmdSel: 0, cmdFiltered: [],
+    fitPending: true, renderInflight: false, renderQueued: false, undoDepth: 0, redoDepth: 0,
+  };
+
+  // ---------- 工具栏渲染 ----------
+  // 图标直接用 createElementNS 构建（不走解析器：DOMParser("image/svg+xml") 对无 xmlns 片段
+  // 会产生 namespaceURI=null 的元素，浏览器不渲染；innerHTML 会被 lint 拦）。path 数据用数组。
+  const ICONS = {
+    move: ["M12 2v20", "M2 12h20", "M12 2l-3 3", "M12 2l3 3", "M12 22l-3-3", "M12 22l3-3", "M2 12l3-3", "M2 12l3 3", "M22 12l-3-3", "M22 12l-3 3"],
+    brush: ["M14.5 3.5l6 6L9 21H3v-6z", "M12 6l6 6"],
+    eraser: ["M7 20l-4-4 11-11 6 6-9 9z", "M7 20h14"],
+    pick: [], // rect+circle 特殊处理
+    zoom: ["M20 20l-4-4"], // circle 特殊处理
+    hand: ["M8 13V5a1.5 1.5 0 013 0v6", "M11 11V3.5a1.5 1.5 0 013 0V11", "M14 11V5a1.5 1.5 0 013 0v9c0 4-2 7-6 7s-6-3-7-7l-1.5-3a1.5 1.5 0 012.5-1.5L7 12"],
+    undo: ["M9 14L4 9l5-5", "M4 9h10a6 6 0 010 12h-3"],
+    redo: ["M15 14l5-5-5-5", "M20 9H10a6 6 0 000 12h3"],
+    save: ["M12 3v12", "M12 15l-4-4", "M12 15l4-4", "M4 17v3h16v-3"],
+    cmd: [], // rect+path 特殊处理
+    fit: ["M4 9V4h5", "M20 9V4h-5", "M4 15v5h5", "M20 15v5h-5"],
+  };
+  function svgEl(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    const add = (tag, attrs) => {
+      const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+      svg.appendChild(el);
+    };
+    for (const d of ICONS[name] || []) add("path", { d });
+    if (name === "pick") { add("rect", { x: 3, y: 3, width: 18, height: 18, rx: 2 }); add("circle", { cx: 12, cy: 12, r: 1 }); }
+    if (name === "zoom") add("circle", { cx: 11, cy: 11, r: 7 });
+    if (name === "cmd") { add("rect", { x: 3, y: 4, width: 18, height: 16, rx: 2 }); add("path", { d: "M7 9l3 3-3 3" }); add("path", { d: "M13 15h4" }); }
+    return svg;
+  }
+  function buildToolbar() {
+    const tb = $("toolbar");
+    tb.replaceChildren();
+    for (const t of TOOLS) {
+      const b = document.createElement("button");
+      b.dataset.tool = t.id; b.title = t.title; b.appendChild(svgEl(t.id));
+      b.onclick = () => setTool(t.id);
+      tb.appendChild(b);
+    }
+    tb.appendChild(sep());
+    for (const q of QUICK) {
+      if (q.sep) { tb.appendChild(sep()); continue; }
+      const b = document.createElement("button");
+      b.id = "tb-" + q.id; b.title = q.title; b.appendChild(svgEl(q.icon));
+      b.onclick = q.act;
+      tb.appendChild(b);
+    }
+  }
+  function sep() { const s = document.createElement("span"); s.className = "sep"; return s; }
+  function setTool(id) {
+    S.tool = id;
+    for (const b of document.querySelectorAll("#toolbar button[data-tool]")) b.classList.toggle("on", b.dataset.tool === id);
+    wrap.style.cursor = id === "hand" || S.space ? "grab" : id === "move" ? "default" : id === "zoom" ? "zoom-in" : "crosshair";
+    brushEl.style.display = (id === "brush" || id === "eraser") ? "block" : "none";
+  }
+
+  // ---------- 画布尺寸 ----------
+  function resize() {
+    const r = wrap.getBoundingClientRect(); const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    vp.width = Math.round(r.width * dpr); vp.height = Math.round(r.height * dpr);
+    ov.width = vp.width; ov.height = vp.height;
+    vp.style.width = ov.style.width = r.width + "px"; vp.style.height = ov.style.height = r.height + "px";
+    vctx.setTransform(dpr, 0, 0, dpr, 0, 0); octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (S.fitPending && S.frame) fitToWindow();
+    draw();
+  }
+  // 文档坐标 → 屏幕
+  const toScreen = (x, y) => [x * S.zoom * S.frameDownscale + S.panX, y * S.zoom * S.frameDownscale + S.panY];
+  // 屏幕 → 文档坐标（基于当前视口渲染的 downscale）
+  const toDoc = (px, py) => [(px - S.panX) / S.zoom, (py - S.panY) / S.zoom]; // 先到帧坐标
+  function frameToDoc(x, y) { return [x / S.frameDownscale, y / S.frameDownscale]; }
+
+  function draw() {
+    const w = wrap.clientWidth, h = wrap.clientHeight;
+    vctx.clearRect(0, 0, w, h);
+    if (!S.frame) return;
+    const fw = S.frameW * S.zoom, fh = S.frameH * S.zoom;
+    vctx.imageSmoothingQuality = S.zoom < 1 ? "high" : "low";
+    vctx.drawImage(S.frame, S.panX, S.panY, fw, fh);
+    octx.clearRect(0, 0, w, h);
+    // 边框
+    octx.strokeStyle = "rgba(255,255,255,.25)"; octx.lineWidth = 1;
+    octx.strokeRect(S.panX - .5, S.panY - .5, fw + 1, fh + 1);
+    if (S.stroke) {
+      octx.strokeStyle = S.erase ? "rgba(255,80,80,.9)" : S.fg; octx.lineWidth = Math.max(1, S.brushSize * S.zoom * S.frameDownscale);
+      octx.lineCap = octx.lineJoin = "round";
+      const pts = S.stroke.screen;
+      octx.beginPath(); octx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) octx.lineTo(pts[i][0], pts[i][1]);
+      octx.stroke();
+    }
+  }
+  function fitToWindow() {
+    if (!S.frame) { S.fitPending = true; return; }
+    S.fitPending = false;
+    const w = wrap.clientWidth - 40, h = wrap.clientHeight - 40;
+    const z = Math.min(w / S.frameW, h / S.frameH);
+    S.zoom = z; S.panX = (wrap.clientWidth - S.frameW * z) / 2; S.panY = (wrap.clientHeight - S.frameH * z) / 2;
+    updateZoomLabel(); draw();
+  }
+  function updateZoomLabel() {
+    const pct = Math.round(S.zoom * S.frameDownscale * 100);
+    els.zoom.textContent = pct + "%";
+    els.zoom.title = "点击适应窗口（当前帧 " + S.frameW + "×" + S.frameH + "，文档 " + S.docW + "×" + S.docH + "）";
+  }
+  function zoomAt(px, py, factor) {
+    const nz = Math.min(32, Math.max(0.02, S.zoom * factor));
+    const k = nz / S.zoom;
+    S.panX = px - (px - S.panX) * k; S.panY = py - (py - S.panY) * k; S.zoom = nz;
+    updateZoomLabel(); draw();
+  }
+
+  // ---------- WebSocket ----------
+  let reconnectT = null;
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const url = proto + "//" + location.host + "/app/photocraft/studio/ws";
+    setStatus("connecting");
+    let ws;
+    try { ws = new WebSocket(url); } catch (e) { toast("WebSocket 创建失败：" + e.message, "err"); setStatus("err"); return; }
+    S.ws = ws;
+    ws.onopen = () => { setStatus("open"); };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === "string") { onJson(JSON.parse(ev.data)); return; }
+      // 二进制帧：上一条 JSON 一定是 {"t":"frame"}，帧在 S.pendingFrame
+      const f = S.pendingFrame; S.pendingFrame = null;
+      if (!f) return;
+      const blob = new Blob([ev.data], { type: "image/png" });
+      const img = new Image();
+      img.onload = () => {
+        if (f.seq < S.frameSeq) return; // 乱序旧帧丢弃
+        S.frame = img; S.frameSeq = f.seq; S.frameRev = f.rev; S.frameW = img.naturalWidth || f.w; S.frameH = img.naturalHeight || f.h;
+        S.frameDownscale = f.w ? (S.docW / f.w) || 1 : 1;
+        if (S.fitPending) fitToWindow(); else draw();
+        updateZoomLabel(); S.renderInflight = false;
+        if (S.renderQueued) { S.renderQueued = false; requestRender(); }
+      };
+      img.src = URL.createObjectURL(blob);
+    };
+    ws.onclose = (ev) => {
+      setStatus("err", "连接断开（" + ev.code + "）" + (ev.reason ? " " + ev.reason : ""));
+      S.connected = false; S.ready = false; S.renderInflight = false;
+      for (const [ref, p] of S.pending) { p.reject(new Error("ws closed")); } S.pending.clear();
+      clearTimeout(reconnectT); reconnectT = setTimeout(connect, 2000);
+    };
+    ws.onerror = () => {};
+  }
+  function setStatus(kind, text) {
+    els.wsdot.className = "dot " + (kind === "open" ? "ok" : kind === "err" ? "err" : "");
+    els.wstext.textContent = text || (kind === "open" ? "已连接" : kind === "connecting" ? "连接中…" : "断开");
+  }
+  function send(obj) {
+    if (!S.ws || S.ws.readyState !== 1) { toast("未连接引擎", "err"); return Promise.reject(new Error("not connected")); }
+    obj.ref = S.nextRef++;
+    const s = JSON.stringify(obj); S.ws.send(s);
+    return new Promise((resolve, reject) => {
+      S.pending.set(obj.ref, { resolve, reject, t: obj.t, cmd: obj.cmd, sent: performance.now() });
+      setTimeout(() => { if (S.pending.has(obj.ref)) { S.pending.delete(obj.ref); reject(new Error("timeout")); } }, 120000);
+    });
+  }
+  function onJson(m) {
+    if (m.t === "ready") { S.ready = true; S.connected = true; S.uid = m.uid; setStatus("open", "已连接 · " + m.displayName); els.openbtn.disabled = false; return; }
+    if (m.t === "pong") return;
+    if (m.t === "frame") { S.pendingFrame = m; return; }
+    if (m.t === "doc") { applyDoc(m.inspect); resolveRef(m, null); return; }
+    if (m.t === "ok") { resolveRef(m, m.result); if (m.openMs != null) { toast("打开完成 " + m.openMs + " ms", "ok"); } return; }
+    if (m.t === "saved") { toast("已保存到 " + m.displayPath + "（" + (m.size / 1024).toFixed(0) + " KB）", "ok"); resolveRef(m, m); return; }
+    if (m.t === "err") { const e = new Error(m.message || m.code); e.code = m.code; if (!rejectRef(m, e)) toast("错误：" + m.message, "err"); return; }
+  }
+  function resolveRef(m, val) {
+    const p = S.pending.get(m.ref); if (!p) return false;
+    S.pending.delete(m.ref); S.rttMs = Math.round(performance.now() - p.sent); els.rtt.textContent = S.rttMs + " ms";
+    p.resolve(val); return true;
+  }
+  function rejectRef(m, err) {
+    const p = S.pending.get(m.ref); if (!p) return false;
+    S.pending.delete(m.ref); p.reject(err); return true;
+  }
+
+  // ---------- 文档状态 ----------
+  function applyDoc(ins) {
+    if (!ins) { S.doc = null; S.docPath = null; S.frame = null; S.layers = []; els.layers.innerHTML = '<div class="layer" style="color:var(--muted)">打开文档后显示图层</div>'; els.docname.textContent = "未打开文档"; els.docsize.textContent = "—"; els.props.classList.remove("show"); els.empty.classList.remove("hide"); draw(); return; }
+    els.empty.classList.add("hide"); // 文档已打开：欢迎页让位给画布（帧到达前先露出画布底色）
+    S.doc = ins; S.rev = ins.revision;
+    els.rev.textContent = "rev " + ins.revision;
+    if (ins.width) { S.docW = ins.width; S.docH = ins.height; els.docsize.textContent = ins.width + " × " + ins.height + " px"; }
+    if (ins.undo) { $("tb-undo").disabled = !ins.undo.canUndo; $("tb-redo").disabled = !ins.undo.canRedo; }
+    if (ins.layers) renderLayers(ins.layers);
+    if (ins.activeLayer != null) S.activeLayer = ins.activeLayer;
+  }
+  function renderLayers(layers) {
+    S.layers = layers;
+    els.layers.innerHTML = "";
+    const list = [...layers].reverse(); // 顶层在上
+    for (const l of list) {
+      const row = document.createElement("div"); row.className = "layer" + (l.id === S.activeLayer ? " active" : ""); row.dataset.id = l.id;
+      const eye = document.createElement("span"); eye.className = "eye" + (l.visible !== false ? " on" : ""); eye.textContent = l.visible !== false ? "◉" : "○";
+      eye.onclick = (e) => { e.stopPropagation(); exec("layer.setProps", { layer: l.id, visible: l.visible === false }); };
+      const th = document.createElement("canvas"); th.className = "thumb"; th.width = 36; th.height = 28; if (l.id === S.activeLayer && S.frame) th.getContext("2d").drawImage(S.frame, 0, 0, 36, 28);
+      const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = l.name || ("Layer " + l.id); const k = document.createElement("span"); k.className = "kind"; k.textContent = l.kind || ""; nm.appendChild(k);
+      const op = document.createElement("span"); op.className = "op"; op.textContent = Math.round((l.opacity ?? 1) * 100) + "%";
+      row.append(eye, th, nm, op);
+      row.onclick = () => selectLayer(l.id);
+      els.layers.appendChild(row);
+    }
+    const act = layers.find((l) => l.id === S.activeLayer);
+    if (act) { els.props.classList.add("show"); els.opacity.value = Math.round((act.opacity ?? 1) * 100); els.opacityv.textContent = els.opacity.value + "%"; els.blend.value = act.blend || "normal"; }
+  }
+  function selectLayer(id) {
+    exec("layer.select", { layer: id }, { render: false });
+    S.activeLayer = id; renderLayers(S.layers);
+  }
+  const BLENDS = ["normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"];
+  for (const b of BLENDS) { const o = document.createElement("option"); o.value = b; o.textContent = b; els.blend.appendChild(o); }
+
+  // ---------- 命令执行 ----------
+  function exec(cmd, params, opt) {
+    if (!S.doc && cmd !== "file.open") { toast("请先打开文档", "err"); return Promise.reject(new Error("no doc")); }
+    return send({ t: "exec", cmd, params, render: opt?.render !== false }).catch((e) => { toast(cmd + " 失败：" + e.message, "err"); throw e; });
+  }
+  function requestRender() {
+    if (S.renderInflight) { S.renderQueued = true; return; }
+    S.renderInflight = true;
+    send({ t: "render" }).catch(() => { S.renderInflight = false; });
+  }
+  async function openDoc(path) {
+    path = (path || "").trim(); if (!path) return;
+    progress("正在打开（NAS 引擎）…", 0); els.openbtn.disabled = true;
+    try { const r = await send({ t: "open", path }); els.docname.textContent = r.displayPath || path; S.docPath = r.path; S.fitPending = true; }
+    catch (e) { toast("打开失败：" + e.message, "err"); }
+    finally { progress(null); els.openbtn.disabled = false; }
+  }
+  function saveAs() {
+    if (!S.docPath) { toast("请先打开文档", "err"); return; }
+    const ext = (S.docPath.match(/\.(\w+)$/) || [])[1] || "png";
+    const base = S.docPath.replace(/\.\w+$/, "");
+    const def = (base + "-edit." + (ext === "psd" ? "png" : ext)).replace(/\/\.pc-studio-/, "/");
+    const p = prompt("导出到 NAS 路径（目录必须存在，文件不能已存在）", def);
+    if (!p) return;
+    send({ t: "save", path: p }).catch((e) => toast("导出失败：" + e.message, "err"));
+  }
+
+  // ---------- 输入：画笔 ----------
+  function evPos(e) { const r = wrap.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  wrap.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !S.doc) return;
+    const [px, py] = evPos(e);
+    if (S.space || S.tool === "hand") { S.panning = { x: px, y: py, px: S.panX, py: S.panY }; wrap.setPointerCapture(e.pointerId); return; }
+    if (S.tool === "zoom") { zoomAt(px, py, e.shiftKey ? 1 / 1.5 : 1.5); return; }
+    if (S.tool === "pick") { // 点选：发 select 命令让引擎决定（v1：用坐标拾取不可用，退化为点图层列表）
+      toast("请在右侧图层面板点击选择图层"); return; }
+    if (S.tool === "brush" || S.tool === "eraser" || S.tool === "move") {
+      if (S.tool === "move") { toast("移动工具：v1 暂用命令面板 layer.move / edit.transform", "err"); return; }
+      S.erase = S.tool === "eraser";
+      const [fx, fy] = toDoc(px, py); const [dx, dy] = frameToDoc(fx, fy);
+      S.stroke = { doc: [[dx, dy, 1]], screen: [[px, py]], t0: performance.now() };
+      wrap.setPointerCapture(e.pointerId); draw();
+    }
+  });
+  wrap.addEventListener("pointermove", (e) => {
+    const [px, py] = evPos(e);
+    brushEl.style.left = px + "px"; brushEl.style.top = py + "px";
+    const bs = Math.max(2, S.brushSize * S.zoom * S.frameDownscale);
+    brushEl.style.width = bs + "px"; brushEl.style.height = bs + "px";
+    if (S.panning) { S.panX = S.panning.px + (px - S.panning.x); S.panY = S.panning.py + (py - S.panning.y); draw(); return; }
+    if (S.stroke) {
+      const [fx, fy] = toDoc(px, py); const [dx, dy] = frameToDoc(fx, fy);
+      S.stroke.doc.push([dx, dy, e.pressure || 1]); S.stroke.screen.push([px, py]);
+      draw();
+    }
+    if (S.doc) { const [fx, fy] = toDoc(px, py); const [dx, dy] = frameToDoc(fx, fy); els.cursize.textContent = Math.round(dx) + ", " + Math.round(dy); }
+  });
+  const endStroke = (e) => {
+    if (S.panning) { S.panning = null; return; }
+    if (!S.stroke) return;
+    const st = S.stroke; S.stroke = null; draw();
+    const pts = st.doc.length === 1 ? [st.doc[0], [st.doc[0][0] + 0.01, st.doc[0][1]]] : st.doc;
+    exec("paint.stroke", { points: pts, size: S.brushSize, color: S.erase ? "#000000" : S.fg, mode: S.erase ? "clear" : "normal", hardness: 0.8, opacity: 1 });
+  };
+  wrap.addEventListener("pointerup", endStroke); wrap.addEventListener("pointercancel", endStroke);
+  wrap.addEventListener("pointerleave", () => { brushEl.style.display = "none"; });
+  wrap.addEventListener("pointerenter", () => { if (S.tool === "brush" || S.tool === "eraser") brushEl.style.display = "block"; });
+  wrap.addEventListener("wheel", (e) => { e.preventDefault(); const [px, py] = evPos(e); zoomAt(px, py, e.deltaY < 0 ? 1.15 : 1 / 1.15); }, { passive: false });
+  wrap.addEventListener("dblclick", () => fitToWindow());
+  els.zoom.onclick = fitToWindow;
+
+  // ---------- 键盘 ----------
+  window.addEventListener("keydown", (e) => {
+    const inInput = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "");
+    if (e.code === "Space" && !inInput) { S.space = true; wrap.style.cursor = "grab"; e.preventDefault(); return; }
+    if (inInput) { if (e.key === "Escape") document.activeElement.blur(); return; }
+    if (e.ctrlKey || e.metaKey) {
+      if (e.key === "z") { exec(e.shiftKey ? "edit.redo" : "edit.undo", {}); e.preventDefault(); return; }
+      if (e.key === "k") { openCmd(); e.preventDefault(); return; }
+      if (e.key === "0") { fitToWindow(); e.preventDefault(); return; }
+      if (e.key === "s") { saveAs(); e.preventDefault(); return; }
+      return;
+    }
+    const k = e.key.toLowerCase();
+    const t = TOOLS.find((x) => x.key.toLowerCase() === k); if (t) { setTool(t.id); return; }
+    if (k === "[" || k === "]") { S.brushSize = Math.max(1, Math.min(300, S.brushSize + (k === "]" ? 4 : -4))); els.bsize.value = S.brushSize; els.bsizev.textContent = S.brushSize; }
+  });
+  window.addEventListener("keyup", (e) => { if (e.code === "Space") { S.space = false; setTool(S.tool); } });
+
+  // ---------- 属性面板 ----------
+  els.opacity.oninput = () => { els.opacityv.textContent = els.opacity.value + "%"; };
+  els.opacity.onchange = () => { if (S.activeLayer != null) exec("layer.setProps", { layer: S.activeLayer, opacity: Number(els.opacity.value) / 100 }); };
+  els.blend.onchange = () => { if (S.activeLayer != null) exec("layer.setProps", { layer: S.activeLayer, blend: els.blend.value }); };
+  els.bsize.oninput = () => { S.brushSize = Number(els.bsize.value); els.bsizev.textContent = S.brushSize; };
+  els.color.oninput = () => { S.fg = els.color.value; els.colorv.textContent = S.fg; };
+  els.openbtn.onclick = () => openDoc(els.openpath.value);
+  els.openpath.onkeydown = (e) => { if (e.key === "Enter") openDoc(els.openpath.value); };
+  $("undo").onclick = () => exec("edit.undo", {}); $("redo").onclick = () => exec("edit.redo", {});
+
+  // ---------- 命令面板 ----------
+  async function openCmd() {
+    if (!S.cmdIndex) {
+      try { const r = await fetch("engine-meta/commands.json", { cache: "force-cache" }); S.cmdIndex = await r.json(); }
+      catch (e) { toast("命令表加载失败：" + e.message, "err"); return; }
+    }
+    els.cmd.classList.add("show"); els.cmdq.value = ""; els.cmdparams.classList.remove("show"); filterCmd(""); els.cmdq.focus();
+  }
+  function closeCmd() { els.cmd.classList.remove("show"); }
+  function filterCmd(q) {
+    q = q.trim().toLowerCase();
+    const all = S.cmdIndex || [];
+    S.cmdFiltered = (q ? all.filter((c) => c.id.toLowerCase().includes(q) || (c.title || "").toLowerCase().includes(q)) : all.slice(0, 80)).slice(0, 60);
+    S.cmdSel = 0; renderCmdList();
+  }
+  function renderCmdList() {
+    els.cmdlist.innerHTML = "";
+    S.cmdFiltered.forEach((c, i) => {
+      const li = document.createElement("li"); li.className = i === S.cmdSel ? "sel" : "";
+      const a = document.createElement("span"); a.textContent = c.id; const b = document.createElement("small"); b.textContent = c.title || "";
+      li.append(a, b); li.onclick = () => { S.cmdSel = i; showCmdParams(c); };
+      els.cmdlist.appendChild(li);
+    });
+  }
+  function showCmdParams(c) {
+    els.cmdparams.classList.add("show");
+    els.cmdhint.textContent = c.params || "{}";
+    let p = {};
+    try { p = JSON.parse(c.params || "{}") || {}; } catch { /* DSL 不是严格 JSON，留给用户手填 */ }
+    // 从 DSL 抽取带默认值的键："key":type=default
+    const out = {};
+    const re = /"([A-Za-z_][\w]*)":\s*([^,}\]]*?)=("[^"]*"|'[^']*'|[-\d.]+|true|false|[A-Za-z_][\w|]*)/g;
+    let m; while ((m = re.exec(c.params || ""))) { const v = m[3]; out[m[1]] = /^-?\d/.test(v) ? Number(v) : v === "true" ? true : v === "false" ? false : v.replace(/^"|"$/g, ""); }
+    if (typeof p === "object" && !Array.isArray(p)) for (const k of Object.keys(p)) if (!(k in out)) out[k] = p[k];
+    els.cmdjson.value = JSON.stringify(out, null, 2);
+    els.cmdrun.onclick = () => { let params; try { params = JSON.parse(els.cmdjson.value || "{}"); } catch (e) { toast("参数不是合法 JSON", "err"); return; } exec(c.id, params); closeCmd(); };
+    els.cmdjson.focus();
+  }
+  els.cmdq.oninput = () => filterCmd(els.cmdq.value);
+  els.cmdq.onkeydown = (e) => {
+    if (e.key === "Escape") { closeCmd(); return; }
+    if (e.key === "ArrowDown") { S.cmdSel = Math.min(S.cmdFiltered.length - 1, S.cmdSel + 1); renderCmdList(); e.preventDefault(); }
+    if (e.key === "ArrowUp") { S.cmdSel = Math.max(0, S.cmdSel - 1); renderCmdList(); e.preventDefault(); }
+    if (e.key === "Enter") { const c = S.cmdFiltered[S.cmdSel]; if (c) showCmdParams(c); e.preventDefault(); }
+  };
+  els.cmdjson.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { els.cmdrun.click(); } e.stopPropagation(); };
+  window.addEventListener("pointerdown", (e) => { if (els.cmd.classList.contains("show") && !els.cmd.contains(e.target) && e.target.id !== "tb-cmd") closeCmd(); }, true);
+
+  // ---------- 杂项 ----------
+  function toast(msg, kind) { els.toast.textContent = msg; els.toast.className = "show " + (kind || ""); clearTimeout(toast._t); toast._t = setTimeout(() => els.toast.className = "", kind === "err" ? 6000 : 2500); }
+  function progress(text, pct) { if (text == null) { els.progress.classList.remove("show"); return; } els.progress.classList.add("show"); els.ptext.textContent = text; els.pbar.style.width = (pct * 100) + "%"; }
+
+  // 右键打开：URL 带 path 参数（由 fnOS 文件管理器的 open 透传，或外部页面通过 link 进入）
+  const params = new URLSearchParams(location.search);
+  const initial = params.get("path") || params.get("open");
+  // 消息桥：允许同源页面（如 fnos-bridge）通过 postMessage 请求打开
+  window.addEventListener("message", (e) => {
+    if (e.origin !== location.origin) return;
+    const d = e.data || {};
+    if (d.type === "photocraft:open" && typeof d.path === "string") openDoc(d.path);
+  });
+  window.photocraftOpen = (path) => openDoc(path);
+
+  buildToolbar(); setTool("brush"); resize();
+  window.addEventListener("resize", resize);
+  connect();
+  // 等连接就绪后打开初始文档
+  const waitReady = setInterval(() => { if (S.ready) { clearInterval(waitReady); if (initial) openDoc(initial); } }, 100);
+})();
+</script>
+</body>
+</html>

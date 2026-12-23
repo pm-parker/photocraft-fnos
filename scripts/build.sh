@@ -102,13 +102,20 @@ if [ -d "$CACHE/snippets" ] && [ ! -e "$CACHE/app/snippets" ]; then
   echo "[fix] copied snippets -> app/snippets（上游 zip 布局与模块相对 import 矛盾）"
 fi
 
-# ---------- 1b. 把静态站装入包目录 ----------
-if [ "$DOCKER_LAYOUT" = 1 ]; then
-  rm -rf "$WWW" && mkdir -p "$WWW"
-  cp -a "$CACHE/." "$WWW/"
-else
+# ---------- 1b. 把静态站装入包目录 + 极速加载优化 ----------
+# 极速加载优化（native 主线）：把上游 33 MiB gzip 大分片转成 24 个 ~1.4 MiB 独立 gzip 小分片，
+# 配合 fpk-native/app/turbo-boot.js 实现 6 路并发 + DecompressionStream 自解压 + IndexedDB 永久缓存 + 进度条。
+# 不发 Content-Encoding（HTTP 局域网 Chrome 不宣告 br，强塞会 Failed to fetch；与上游 *.part-* 同一原理）。
+# 远程中继实测 0.46 MB/s 且偶发断流，原版串行 2 大分片要 45s+ 且断一次就要重下全部。
+TURBO_CACHE="$ROOT/.cache/turbo"
+if [ "$VARIANT" = native ]; then
   rm -rf "$PKG/app/www" && mkdir -p "$PKG/app/www"
   cp -a "$CACHE/." "$PKG/app/www/"
+  command -v node >/dev/null || { echo "build.sh: 极速加载优化需要 node（用于 Brotli 压缩分片）" >&2; exit 1; }
+  node scripts/optimize-site.mjs "$CACHE" "$PKG/app/www" "$TURBO_CACHE"
+elif [ "$DOCKER_LAYOUT" = 1 ]; then
+  rm -rf "$WWW" && mkdir -p "$WWW"
+  cp -a "$CACHE/." "$WWW/"
 fi
 
 # ---------- 1c. 图标校验 ----------
@@ -133,10 +140,45 @@ PY
 # ---------- 1d. native 专属校验 ----------
 if [ "$VARIANT" = native ]; then
   [ -f "$PKG/app/server.py" ] || { echo "build.sh: fpk-native/app/server.py 缺失" >&2; exit 1; }
+  # fnOS 深度集成层（0.26.0）：前端 SDK / 早期探针 / 桥 / 授权回调页
+  for f in fnos-sdk.js fnos-early.js fnos-bridge.js auth-callback.html; do
+    [ -f "$PKG/app/$f" ] || { echo "build.sh: fpk-native/app/$f 缺失" >&2; exit 1; }
+  done
+  # JS SDK 必须声明 micro_app=true，否则页面不按微应用环境加载，pickUserFile 不可用（docs: api/calling）
+  grep -q '^micro_app=true' "$PKG/manifest" || {
+    echo "build.sh: native manifest 缺 micro_app=true（JS SDK 前置）" >&2; exit 1; }
+  # 后端 ACL 检查依赖 api-scope；缺声明会导致 trim.file.checkUserACL 被拒
+  grep -q 'trim.file.userAcl' "$PKG/config/resource" || {
+    echo "build.sh: config/resource 缺 trim.file.userAcl scope" >&2; exit 1; }
+  # 文件入口必须声明 fileTypes，否则文件管理器右键不出现「打开方式」
+  grep -q '"fileTypes"' "$PKG/app/ui/config" || {
+    echo "build.sh: app/ui/config 缺 fileTypes 文件入口" >&2; exit 1; }
   # server.py 必须可执行、cmd 必须可执行（fnOS 以 root 执行 cmd/*）
   chmod +x "$PKG/app/server.py" "$PKG/cmd/"*
   grep -q '^install_dep_apps=python312' "$PKG/manifest" || {
     echo "build.sh: native manifest 缺 install_dep_apps=python312" >&2; exit 1; }
+  # NAS 引擎（0.27.0 方案 B）：每用户一个 photocraft-cli serve 子进程
+  for f in engine.py studio.py ws.py studio.html engine-meta/commands.json; do
+    [ -f "$PKG/app/$f" ] || { echo "build.sh: fpk-native/app/$f 缺失（引擎适配层 / 浏览器壳）" >&2; exit 1; }
+  done
+  if [ ! -x "$PKG/app/bin/photocraft-cli" ]; then
+    echo "build.sh: fpk-native/app/bin/photocraft-cli 缺失或不可执行。" >&2
+    echo "         构建：git clone https://github.com/storytold/photocraft && cargo build --release -p photocraft-cli &&" >&2
+    echo "         strip --strip-all target/release/photocraft-cli && cp 到 fpk-native/app/bin/" >&2
+    exit 1
+  fi
+  # ELF 头校验（不依赖 file 命令）：e_machine=0x3E=x86-64
+  python3 - "$PKG/app/bin/photocraft-cli" <<'PY' || exit 1
+import sys, struct
+p = sys.argv[1]
+with open(p, 'rb') as f:
+    h = f.read(20)
+if h[:4] != b'\x7fELF':
+    sys.exit("build.sh: bin/photocraft-cli 不是 ELF 文件")
+machine = struct.unpack('<H', h[18:20])[0]
+if machine != 0x3E:
+    sys.exit("build.sh: bin/photocraft-cli 不是 x86-64（e_machine=0x%x；fnOS 当前只打包 x86_64）" % machine)
+PY
 fi
 
 # ---------- 2. fnpack ----------

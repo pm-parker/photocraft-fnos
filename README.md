@@ -37,7 +37,7 @@ photocraft-fnos/
 │   ├── build.sh                # --variant native|docker，下载上游 → fnpack 签名打包
 │   ├── sync-icons.sh           # 从上游源码仓库抽取官方图标（web release 里没有）
 │   ├── fnos-sudo.sh            # 测试机/生产机远程 root 执行（密码在本地 gitignore 文件）
-│   └── github-push-retry.sh    # GitHub 通道恢复后自动推送
+│   └── test-server-local.sh   # server.py 的 Unix socket 本地回归（入口 301/缓存头/404/穿越）
 ├── dist/                       # 构建产物（.fpk，不入 Git）
 └── docs/
     ├── fnos-app-spec.md        # fnOS 应用打包规范速查 + 踩坑记录
