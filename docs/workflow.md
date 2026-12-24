@@ -74,6 +74,13 @@ ssh test 'PROBE_UID=1000 python3 /tmp/pc-ws-probe.py /vol1/@appcenter/photocraft
 | `pkill -f` 模式含自己命令行时会自杀 | 先 `pgrep -f` 取 pid 再 kill（ PID 列表排除 $$） |
 | 直连 app.sock 探 WS 必须：完整握手 + 网关前缀 + `X-Trim-Userid` + 按 ref 等应答 | 用 `scripts/pc-ws-probe.py`（现成探针），别手搓 |
 | 大段编辑 JS/HTML 后 | **必须 `check.sh` 再部署**（studio.html 两次语法翻车的根因） |
+| `listVolumeRoots` 实测不存在（200005 Not Found） | 授权边界回退：`/vol1/<uid>` 约定挂载点（server.py `path_in_grant_roots`） |
+| fnOS `checkUserACL` 对 `/vol1` 授权空间外不可靠 | `/tmp` 返回 writable:true 但其下应用自有目录 false（与 OS 矛盾）；**写权限一律 OS 探针裁决**（studio.py `_save`） |
+| TrimACL 是 fnOS 私有层，两台同版本机器配置可不同 | 147 `/vol1/1000` 无 uid:910 ACE → 403；`trimacl -m a:u:910:rwxpDaAeEc:dfd <dir>` 补授权；看真实权限用 `trimacl <path>`（`getfacl` 看不到） |
+| nas_pick 页 fetch 相对路径会双前缀（`/nas/nas/list`） | 用 `location.pathname.replace(/\/nas\/pick$/,"")` 算绝对前缀 |
+| 页面注入 Array 给 `.has()` 调用会 TypeError 且渲染静默中止 | `json.dumps` 后包 `new Set(...)`；E2E 断言用真实类名（`#files .file`，不是臆造的 `.pc-row`） |
+| 上游 `image.adjustments.invert` 对多层 PSD 合成无效 | 引擎行为：对激活合成不生效、flatten 后生效；编辑生效性断言用单层 PNG 夹具，别用 PSD |
+| saved 应答后 `_push_doc` 仍在后台 | 紧接的下一条命令可能撞瞬态 `busy`；测试脚本 sleep 1s 重发 |
 
 ## 发布清单（发版时）
 
@@ -87,9 +94,9 @@ ssh test 'PROBE_UID=1000 python3 /tmp/pc-ws-probe.py /vol1/@appcenter/photocraft
 
 ## 已知未完成（接手从这里开始）
 
-- **Studio P0**：面板框架 + 图层/调整/历史面板（schema 驱动，commands.json 1040 条）→ todo #39
-- Studio P1：选区/蚂蚁线 + 滤镜库 + 裁剪变换 → todo #40
-- Studio P2：文字工具 + 高级变换 + 边缘精修 → todo #41
-- 生产机 147 升 0.27.0 + 双机回归 → todo #42
+- Studio 模式（已废弃自研壳，0.28 起走 patched 原版 wasm；`fnos.rs` 桥 + `nas_read/nas_write/nas_stat/pick` 已入库）
+- 生产机 147 浏览器级 E2E：`scripts/e2e-prod.py` 已就绪，**147 web 登录密码与 127 不同**，需用户 `E2E_PASS=... python3 scripts/e2e-prod.py`
+- 生产机 147 照片库权限已用 `chmod -R o+rX` 临时放开（其他用户目录仍默认）；更优解是 fnOS 相册设置里把 AppUsers 加进共享，待用户决策
 - Gitea 镜像推送（等 asus 180 恢复）→ todo #43
 - 应用中心 UI 升级路径验证（CLI 无法覆盖，需人工点一次）→ todo #44
+- Nowledge 503 未恢复，canonical 记忆待补写
