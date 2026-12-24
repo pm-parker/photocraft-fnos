@@ -244,6 +244,7 @@ async function main() {
     const wasm = await appMod.default({ module_or_path: wasmResp });
     setProgress(100, "启动完成", "");
     window.wasmBindings = appMod;
+    window.__pcEngineReady = true; // e2e-fnos.py 等 appMod.default() 完成（wasm-bindgen 初始化成功即视为就绪）
     dispatchEvent(new CustomEvent("TrunkApplicationStarted", { detail: { wasm } }));
   } catch (err) {
     console.error("photocraft turbo-boot failed:", err);

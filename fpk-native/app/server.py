@@ -1122,7 +1122,9 @@ def grant_roots():
     3. trim.file.listVolumeRoots —— fnOS 用户可见存储根（个人空间/共享库）
     授权语义：fnOS 的 ACL 是「应用代表用户访问其可见空间」；应用自身的授权在安装时
     已由应用中心授予（/vol1 全盘），因此这里以“登录用户的可见根”为授权边界，
-    任何不在根下的路径（含 /etc 等系统区）一律 403。结果按请求缓存（TTL 300s）。"""
+    任何不在根下的路径（含 /etc 等系统区）一律 403。结果缓存 TTL 300s。
+    listVolumeRoots 不携带个人空间时（实测个别版本只回共享库），回退 /vol1/<uid>
+    约定路径（fnOS 个人空间挂载点），保证家庭单人场景开箱即用。"""
     global _GRANT_ROOTS_CACHE, _GRANT_ROOTS_TS
     now = time.time()
     if _GRANT_ROOTS_CACHE is not None and now - _GRANT_ROOTS_TS < 300:
@@ -1143,6 +1145,7 @@ def grant_roots():
             # listVolumeRoots 失败不致密：返回空授权集（全部 403，fail-closed）并记日志，
             # 300s TTL 后会重试。绝不能因拿不到根就放开边界。
             sys.stderr.write(f"photocraft: listVolumeRoots failed ({exc}); grant roots empty, all paths will be denied\n")
+            roots = []
     _GRANT_ROOTS_CACHE = roots
     _GRANT_ROOTS_TS = now
     return roots
@@ -1152,10 +1155,21 @@ _GRANT_ROOTS_CACHE = None
 _GRANT_ROOTS_TS = 0.0
 
 
-def path_in_grant_roots(real_path):
-    """realpath 后的路径是否落在任一授权根下（根本身也算）。"""
+def path_in_grant_roots(real_path, uid=1000):
+    """realpath 后的路径是否落在任一授权边界内（根本身也算）。
+    边界 = 共享卷根（grant_roots()）+ 当前用户个人空间 /vol1/<uid>。
+    个人空间按请求判断而非缓存——部分 fnOS 版本 listVolumeRoots 只回共享库
+    不带个人空间（实测），/vol1/<uid> 约定挂载点由此处补齐。"""
     rp = os.path.realpath(real_path)
-    for root in grant_roots():
+    candidates = list(grant_roots())
+    try:
+        uid_int = int(uid)
+    except (TypeError, ValueError):
+        uid_int = 1000
+    home = f"/vol1/{uid_int}"
+    if os.path.isdir(home):
+        candidates.append(os.path.realpath(home))
+    for root in candidates:
         if rp == root or rp.startswith(root + os.sep):
             return True
     return False
@@ -1174,7 +1188,7 @@ def check_user_acl(uid, path):
             if rp == root or rp.startswith(root + os.sep):
                 return True, True
         return False, False
-    if not path_in_grant_roots(path):
+    if not path_in_grant_roots(path, uid):
         return False, False
     data = trim_api("trim.file.checkUserACL", {"uid": uid, "path": path})
     # data: [{path, readable, writable, deletable}]
