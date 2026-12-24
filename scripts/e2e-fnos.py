@@ -156,6 +156,28 @@ def cmd_open(p, path):
         print("shot:", shot(page, "desktop"))
     probe_app(page, path)
     print("shot:", shot(page, "app-open"))
+    if path:
+        # 打开后验收：等引擎就绪（turbo-boot 注入 window.__pcEngineReady），
+        # 然后读 doc 信息 + 存档 shot + 验证 fnos bridge 状态
+        t_open = time.time()
+        ready = False
+        try:
+            page.wait_for_function("window.__pcEngineReady === true", timeout=120000)
+            ready = True
+        except Exception:
+            pass
+        print("engine-ready:", ready, f"{time.time()-t_open:.1f}s")
+        if ready:
+            page.wait_for_timeout(8000)  # 等 doc.open + 首帧
+            info = None
+            try:
+                info = page.evaluate(
+                    "fetch('/app/photocraft/api/nas/status',{ credentials:'include'}).then(r=>r.json())"
+                )
+            except Exception as e:
+                info = {"err": str(e)[:120]}
+            print("nas-status:", json.dumps(info, ensure_ascii=False)[:300])
+        print("shot:", shot(page, "app-doc"))
     b.close()
 
 
