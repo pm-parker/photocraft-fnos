@@ -72,19 +72,32 @@ if (!srcDir || !destDir) {
 }
 
 const appDir = path.join(srcDir, "app");
-const partsTxt = fs.readFileSync(path.join(appDir, "parts.txt"), "utf8");
-const partNames = partsTxt
-  .split(/\r?\n/)
-  .map((l) => l.trim())
-  .filter((l) => l && !l.startsWith("photocraft-parts"));
-
-if (partNames.length === 0) {
-  throw new Error("parts.txt contains no parts");
+// 源 wasm 选择：优先用站点根目录的 photocraft-web_bg.wasm（路线 2 patched wasm 由 build.sh 拷入
+// 覆盖）；仅当它不存在时才从上游 parts.txt 分片重组。这样 patched 与 stock 走同一条切分管道，
+// 不会出现「patched wasm 在缓存站根目录躺着、分片却从旧 wasm 切出」的版本漂移。
+const rootWasm = path.join(srcDir, "photocraft-web_bg.wasm");
+const partsTxtPath = path.join(appDir, "parts.txt");
+let rawWasm;
+let wasmSource;
+let origGzBytes;
+if (fs.existsSync(rootWasm)) {
+  rawWasm = fs.readFileSync(rootWasm);
+  origGzBytes = rawWasm.length;  // root wasm 未 gzip，网络字节 = 原始字节（分片时再压）
+  wasmSource = `root wasm (${(rawWasm.length / 1048576).toFixed(1)} MiB, ${path.basename(srcDir)}/photocraft-web_bg.wasm)`;
+} else {
+  const partsTxt = fs.readFileSync(partsTxtPath, "utf8");
+  const partNames = partsTxt
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("photocraft-parts"));
+  if (partNames.length === 0) {
+    throw new Error("parts.txt contains no parts");
+  }
+  const origBufs = partNames.map((n) => fs.readFileSync(path.join(appDir, n)));
+  origGzBytes = origBufs.reduce((a, b) => a + b.length, 0);
+  rawWasm = zlib.gunzipSync(Buffer.concat(origBufs));
+  wasmSource = `upstream parts (${(origGzBytes / 1048576).toFixed(1)} MiB gz)`;
 }
-
-const origBufs = partNames.map((n) => fs.readFileSync(path.join(appDir, n)));
-const origGzBytes = origBufs.reduce((a, b) => a + b.length, 0);
-const rawWasm = zlib.gunzipSync(Buffer.concat(origBufs));
 if (
   rawWasm[0] !== 0x00 ||
   rawWasm[1] !== 0x61 ||
@@ -112,7 +125,7 @@ if (cacheManifestPath && fs.existsSync(cacheManifestPath)) {
     fs.copyFileSync(path.join(cacheKeyDir, ch.file), path.join(destChunksDir, ch.file));
   }
   console.log(
-    `[optimize] cache hit (${wasmSha}): ${manifest.chunks.length} gz chunks, ${(
+    `[optimize] source ${wasmSource} -> sha ${wasmSha}; cache hit: ${manifest.chunks.length} gz chunks, ${(
       manifest.totalNetBytes / 1048576
     ).toFixed(2)} MiB`
   );
@@ -200,10 +213,17 @@ if (cacheManifestPath && fs.existsSync(cacheManifestPath)) {
 // 写入 manifest（no-cache，每次校验版本）
 fs.writeFileSync(path.join(destDir, "app", "chunks.json"), JSON.stringify(manifest));
 
-// 移除原版 33.2 MiB 大分片与原版 boot wasm/js（避免 fpk 体积翻倍）
-for (const n of partNames) {
-  const p = path.join(destDir, "app", n);
-  if (fs.existsSync(p)) fs.unlinkSync(p);
+// 移除源 wasm 载体（root wasm 或上游大分片）与原版 boot wasm/js（避免 fpk 体积翻倍）
+if (fs.existsSync(path.join(destDir, "photocraft-web_bg.wasm"))) {
+  fs.unlinkSync(path.join(destDir, "photocraft-web_bg.wasm"));
+}
+const partsTxtAtDest = path.join(destDir, "app", "parts.txt");
+if (fs.existsSync(partsTxtAtDest)) {
+  const names = fs.readFileSync(partsTxtAtDest, "utf8").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("photocraft-parts"));
+  for (const n of names) {
+    const p = path.join(destDir, "app", n);
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  }
 }
 for (const f of fs.readdirSync(destDir)) {
   if (f.startsWith("photocraft-web-boot-")) {

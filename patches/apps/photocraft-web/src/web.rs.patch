@@ -1,0 +1,178 @@
+diff --git a/apps/photocraft-web/src/web.rs b/apps/photocraft-web/src/web.rs
+index 07e8217..6c018a1 100644
+--- a/apps/photocraft-web/src/web.rs
++++ b/apps/photocraft-web/src/web.rs
+@@ -20,6 +20,8 @@ use crate::web_keys::{FindBindings, active_find_bindings};
+ mod type_clipboard;
+ 
+ type Inbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
++/// Files a NAS host read by path and hands over when the bytes arrive (see `Services::host_open_inbox`).
++type FnOsInbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+ type PlaceInbox = photocraft_ui_egui::PlaceInbox;
+ 
+ /// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, and
+@@ -102,6 +104,7 @@ pub fn start() {
+                 Box::new(move |cc| {
+                     PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
+                     let inbox: Inbox = Arc::default();
++                    let inbox_host: FnOsInbox = Arc::default();
+                     let place_inbox: PlaceInbox = Arc::default();
+                     let served: Served = Arc::default();
+                     load_font_manifest(served.clone(), cc.egui_ctx.clone());
+@@ -109,7 +112,7 @@ pub fn start() {
+                     let actions_revision = session.actions().list.revision();
+                     preset_warnings.extend(warnings);
+                     let drag = listen_drag(&pen_target);
+-                    let mut services = services(inbox.clone(), place_inbox.clone(), drag_pos_service(pen_target.clone(), drag));
++                    let mut services = services(inbox.clone(), inbox_host.clone(), place_inbox.clone(), cc.egui_ctx.clone(), drag_pos_service(pen_target.clone(), drag));
+                     let clipboard = type_clipboard::Browser::listen();
+                     let pasted = clipboard.pasted.clone();
+                     services.type_clipboard = Some(Box::new(clipboard));
+@@ -128,6 +131,27 @@ pub fn start() {
+                     }
+                     listen_pen(&pen_target, app.stylus.feed.clone());
+                     app.set_theme(&cc.egui_ctx, AppTheme::pro());
++                    // fnOS host: `?open=/vol1/...` (the file manager's "open with" entry) reads
++                    // the NAS file asynchronously and opens it when the bytes arrive, through
++                    // `host_open_inbox` (drained via `open_file`, save-back intact).
++                    log::info!("fnos: enabled={} q={}", crate::fnos::enabled(), &q);
++                    if crate::fnos::enabled()
++                        && let Some(path) = query_param(&q, "open")
++                        && path.starts_with('/')
++                    {
++                        log::info!("fnos: opening {path} async");
++                        let inbox = inbox_host.clone();
++                        let ctx = cc.egui_ctx.clone();
++                        wasm_bindgen_futures::spawn_local(async move {
++                            match crate::fnos::nas_read_async(&path).await {
++                                Ok(bytes) => {
++                                    inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((path, bytes));
++                                    ctx.request_repaint();
++                                }
++                                Err(e) => log::error!("fnos: couldn't read {path}: {e}"),
++                            }
++                        });
++                    }
+                     if let Some(rs) = cc.wgpu_render_state.clone()
+                         && !force_cpu
+                     {
+@@ -140,6 +164,7 @@ pub fn start() {
+                         pasted,
+                         app,
+                         inbox,
++                        host_open_inbox: inbox_host,
+                         place_inbox,
+                         dropped: Vec::new(),
+                         unsaved,
+@@ -366,6 +391,16 @@ fn query() -> String {
+     web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()
+ }
+ 
++/// One parameter's decoded value from the page query (`?name=value`).
++fn query_param(q: &str, name: &str) -> Option<String> {
++    let prefix = format!("{name}=");
++    q.strip_prefix('?')
++        .unwrap_or(q)
++        .split('&')
++        .find_map(|pair| pair.strip_prefix(&prefix))
++        .map(|value| value.replace("%2F", "/").replace("%20", " "))
++}
++
+ /// Reads the served font manifest, if the host has one, and lists its families in the font menus.
+ fn load_font_manifest(served: Served, ctx: egui::Context) {
+     wasm_bindgen_futures::spawn_local(async move {
+@@ -439,6 +474,8 @@ struct WebShell {
+     app: Box<PhotocraftApp>,
+     /// Dropped files to open as documents.
+     inbox: Inbox,
++    /// NAS files read by path, awaiting their bytes (see `Services::host_open_inbox`).
++    host_open_inbox: FnOsInbox,
+     /// Dropped files to place on the active document's canvas.
+     place_inbox: PlaceInbox,
+     /// The frame's dropped files, taken in `raw_input_hook` before the pass begins, so the framework's window drop
+@@ -645,7 +682,8 @@ impl eframe::App for WebShell {
+     }
+ }
+ 
+-fn services(inbox: Inbox, place_inbox: PlaceInbox, cursor_pos: photocraft_ui_egui::CursorPosFn) -> Services {
++fn services(inbox: Inbox, host_inbox: FnOsInbox, place_inbox: PlaceInbox, ctx: egui::Context, cursor_pos: photocraft_ui_egui::CursorPosFn) -> Services {
++    let inbox_host = host_inbox.clone();
+     Services {
+         import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+             photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+@@ -653,9 +691,32 @@ fn services(inbox: Inbox, place_inbox: PlaceInbox, cursor_pos: photocraft_ui_egu
+         export: Some(Box::new(|doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings| {
+             photocraft_io::export(doc, path, &settings.io_options()).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string())
+         })),
+-        file_dialog: Some(Box::new(|request, _parent, reply| match request {
+-            // The browser's file picker hands over the files' contents, not paths. File › Open
+-            // asks for several files (`multiple`), each opened in its own tab.
++        file_dialog: Some(Box::new(move |request, _parent, reply| {
++            let inbox_host2 = inbox_host.clone();
++            match request {
++            // fnOS host: File › Open routes through the package's NAS picker (same-origin
++            // iframe folder tree), then reads asynchronously like `?open=` does.
++            FileDialogRequest::Open { .. } if crate::fnos::enabled() => {
++                let inbox = inbox_host2.clone();
++                let ctx = ctx.clone();
++                wasm_bindgen_futures::spawn_local(async move {
++                    let Some(path) = crate::fnos::pick("open", None).await else { reply.send(None); return };
++                    match crate::fnos::nas_read_async(&path).await {
++                        Ok(bytes) => {
++                            inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((path, bytes));
++                            ctx.request_repaint();
++                        }
++                        Err(e) => reply.send(Some(FileDialogAnswer::Unavailable(e))),
++                    }
++                });
++            }
++            FileDialogRequest::Save { suggested } if crate::fnos::enabled() => {
++                wasm_bindgen_futures::spawn_local(async move {
++                    let name = std::path::Path::new(&suggested).file_name().map_or_else(|| suggested.clone(), |n| n.to_string_lossy().to_string());
++                    let answer = crate::fnos::pick("save", Some(&name)).await.map(|path| FileDialogAnswer::SaveTo(path));
++                    reply.send(answer);
++                });
++            }
+             FileDialogRequest::Open { multiple, extensions, .. } => wasm_bindgen_futures::spawn_local(async move {
+                 let dialog = if let Some(exts) = extensions {
+                     rfd::AsyncFileDialog::new().add_filter("Supported Files", &exts)
+@@ -683,15 +744,35 @@ fn services(inbox: Inbox, place_inbox: PlaceInbox, cursor_pos: photocraft_ui_egu
+             }),
+             // Browser folder handles cannot be represented as filesystem paths for engine commands.
+             FileDialogRequest::Folder { .. } => reply.send(None),
+-            // No save dialog on the web: the suggested name becomes the download name.
++            // No save dialog on the web: the suggested name becomes the download name. The
++            // fnOS picker replaces it above, so this arm only runs off-host.
+             FileDialogRequest::Save { suggested } => {
+                 let name = std::path::Path::new(&suggested).file_name().map_or_else(|| suggested.clone(), |n| n.to_string_lossy().to_string());
+                 reply.send(Some(FileDialogAnswer::SaveTo(name)));
+             }
++            }
++        })),
++        write: Some(Box::new(|path: &str, bytes: &[u8]| {
++            // fnOS host: writes go back to the NAS file the document was opened from
++            // (chunked synchronous POST; see fnos.rs for the trade-off).
++            if crate::fnos::enabled() && path.starts_with('/') {
++                return crate::fnos::nas_write_sync(path, bytes);
++            }
++            download(path, bytes)
+         })),
+-        write: Some(Box::new(|path: &str, bytes: &[u8]| download(path, bytes))),
+-        // A download may be cancelled and never reports back: it doesn't save the document.
+-        write_unconfirmed: true,
++        // A NAS write completes or errors inside the call: a save is confirmed and keeps the
++        // document's saved state. The plain web download stays unconfirmed.
++        write_unconfirmed: false,
++        // Save-conflict detection against the NAS file the document came from.
++        file_stamp: crate::fnos::enabled().then(|| {
++            Box::new(|path: &str| crate::fnos::nas_stat_sync(path)) as photocraft_ui_egui::FileStampFn
++        }),
++        // fnOS host: file reads are asynchronous (a synchronous XHR deadlocks against the
++        // render loop), so the shell starts them and queues (path, bytes) into
++        // `host_open_inbox`, which the app drains through `open_file` (save-back intact).
++        // `automation_read`/`automation_write`/`file_stamp` stay unset on the web: their
++        // signatures are synchronous and a synchronous NAS round-trip can freeze the page.
++        host_open_inbox: Some(host_inbox),
+         inbox: Some(inbox),
+         place_inbox: Some(place_inbox),
+         cursor_pos: Some(cursor_pos),

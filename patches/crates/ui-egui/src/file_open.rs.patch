@@ -1,0 +1,32 @@
+diff --git a/crates/ui-egui/src/file_open.rs b/crates/ui-egui/src/file_open.rs
+index 76a465a..a6fcdcc 100644
+--- a/crates/ui-egui/src/file_open.rs
++++ b/crates/ui-egui/src/file_open.rs
+@@ -391,12 +391,25 @@ impl PhotocraftApp {
+ 
+     #[cfg(target_arch = "wasm32")]
+     pub fn open_path(&mut self, path: &str) -> Result<Vec<String>, String> {
+-        Err(format!("cannot open paths on the web: {path}"))
++        self.open_path_placed(path, None, None)
+     }
+ 
+     /// The web has no filesystem paths: a drop read by the shell arrives as bytes.
+     #[cfg(target_arch = "wasm32")]
+-    fn open_path_placed(&mut self, path: &str, _slot: Option<usize>, _order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
++    fn open_path_placed(&mut self, path: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
++        // Hosts that install the automation read capability on the web (a NAS package shell,
++        // for example) keep native open semantics: read the absolute path synchronously and
++        // open it like a desktop file, so the tab binds to `path` as its save-back file.
++        log::info!("fnos: open_path_placed {} auto_read={}", path, self.services.automation_read.is_some());
++        if path.starts_with('/')
++            && let Some(read) = self.services.automation_read.as_mut()
++        {
++            let crate::AutomationReadResult { name, bytes, save_path } = read(path).map_err(|e| format!("{path}: {e}"))?;
++            let bound = save_path.unwrap_or_else(|| path.to_string());
++            let warnings = self.open_bytes_placed(&name, &bytes, Some(bound.as_str()), slot, order)?;
++            self.opened_from_listed(&bound, Some(path));
++            return Ok(warnings);
++        }
+         Err(format!("cannot open paths on the web: {path}"))
+     }
+ 

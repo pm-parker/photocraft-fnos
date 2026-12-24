@@ -174,6 +174,23 @@ class Handler(SimpleHTTPRequestHandler):
         if raw.startswith(PREFIX + "/api/nas/"):
             self._handle_nas_get(raw[len(PREFIX):], parse_qs(parsed.query))
             return
+        # 原版 UI（patched wasm）的 fnOS 桥端点：读/stat/list/pick（写走 POST）。
+        if raw == PREFIX + "/me":
+            user = self._get_gateway_user()
+            self._send_json(200, {"ok": True, **user})
+            return
+        if raw == PREFIX + "/nas/stat":
+            self._nas_stat(parse_qs(parsed.query))
+            return
+        if raw == PREFIX + "/nas/read":
+            self._nas_read(parse_qs(parsed.query))
+            return
+        if raw == PREFIX + "/nas/list":
+            self._nas_list(parse_qs(parsed.query))
+            return
+        if raw == PREFIX + "/nas/pick":
+            self._nas_pick(parse_qs(parsed.query))
+            return
         super().do_GET()
 
     def do_POST(self):
@@ -181,6 +198,9 @@ class Handler(SimpleHTTPRequestHandler):
         raw = parsed.path
         if raw.startswith(PREFIX + "/api/nas/"):
             self._handle_nas_post(raw[len(PREFIX):], parse_qs(parsed.query))
+            return
+        if raw == PREFIX + "/nas/write":
+            self._nas_write(parse_qs(parsed.query))
             return
         self._send_json(404, {"error": "not_found"})
 
@@ -237,6 +257,203 @@ class Handler(SimpleHTTPRequestHandler):
             "username": (self.headers.get("X-Trim-Username") or "").strip(),
             "isAdmin": (self.headers.get("X-Trim-Isadmin") or "").strip().lower() == "true",
         }
+
+
+
+    # ---------- 原版 UI 的 NAS 传输端点（fnos.rs 桥接） ----------
+    # 与 /api/nas/* 的差别：这些给 patched wasm 直接用（相对路径 nas/...），
+    # 语义是「以登录用户身份读写整个授权空间」，ACL 检查与 /api/nas/file 相同。
+
+    def _acl_for(self, real_p, need_write):
+        """网关身份 + symlink 解析 + 禁区 + ACL 一步到位。
+        通过返回绝对路径；失败抛 NasAclError（.status/.payload 给调用方直接回给客户端）。"""
+        user = self._get_gateway_user()
+        if user["uid"] is None:
+            raise NasAclError(401, {"error": "unauthenticated", "message": "缺少网关用户身份头"})
+        norm_p = sanitize_nas_path(real_p)
+        if not norm_p:
+            raise NasAclError(400, {"error": "invalid_path", "message": "文件路径无效"})
+        real = os.path.realpath(norm_p)
+        if is_forbidden_path(real):
+            raise NasAclError(403, {"error": "forbidden_path", "message": "禁止访问系统路径"})
+        try:
+            readable, writable = check_user_acl(user["uid"], real)
+        except TrimApiError as exc:
+            raise NasAclError(502, {"error": "trim_api_error", "code": exc.code, "message": exc.msg})
+        ok = writable if need_write else readable
+        if not ok:
+            raise NasAclError(403, {"error": "acl_denied", "message": "无权访问该路径"})
+        return real
+
+    def _nas_stat(self, qs):
+        try:
+            real = self._acl_for((qs.get("path") or [""])[0], need_write=False)
+        except NasAclError as exc:
+            self._send_json(exc.status, exc.payload)
+            return
+        try:
+            st = os.stat(real)
+        except FileNotFoundError:
+            self._send_json(404, {"error": "not_found"})
+            return
+        except OSError as exc:
+            self._send_json(502, {"error": "io_error", "message": str(exc)})
+            return
+        self._send_json(200, {"ok": True, "len": st.st_size, "mtime": st.st_mtime})
+
+    def _nas_read(self, qs):
+        try:
+            real = self._acl_for((qs.get("path") or [""])[0], need_write=False)
+        except NasAclError as exc:
+            self._send_json(exc.status, exc.payload)
+            return
+        rng = self.headers.get("Range")
+        try:
+            f = open(real, "rb")
+        except FileNotFoundError:
+            self._send_json(404, {"error": "not_found"})
+            return
+        except OSError as exc:
+            self._send_json(502, {"error": "io_error", "message": str(exc)})
+            return
+        with f:
+            size = os.fstat(f.fileno()).st_size
+            if rng and rng.startswith("bytes="):
+                try:
+                    a_s, b_s = rng[6:].split("-", 1)
+                    a = int(a_s)
+                    b = int(b_s) if b_s else size - 1
+                    b = min(b, size - 1)
+                    if a >= size or a > b:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    f.seek(a)
+                    data = f.read(b - a + 1)
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
+                except ValueError:
+                    self._send_json(400, {"error": "bad_range"})
+                    return
+            else:
+                data = f.read()
+                self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+    _NAS_WRITE_PENDING = {}
+
+    def _nas_write(self, qs):
+        try:
+            real = self._acl_for((qs.get("path") or [""])[0], need_write=True)
+        except NasAclError as exc:
+            self._send_json(exc.status, exc.payload)
+            return
+        try:
+            clen = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            clen = -1
+        if clen < 0 or clen > 64 * 1024 * 1024:
+            self._send_json(400, {"error": "bad_body", "message": "块大小越界"})
+            return
+        body = self.rfile.read(clen)
+        chunk = (qs.get("chunk") or ["1/1"])[0]
+        try:
+            cur, total = (int(x) for x in chunk.split("/"))
+        except ValueError:
+            self._send_json(400, {"error": "bad_chunk"})
+            return
+        if total < 1 or cur < 1 or cur > total or total > 4096:
+            self._send_json(400, {"error": "bad_chunk"})
+            return
+        data = self._nas_write_accumulate(real, cur, total, body)
+        if data is None:
+            self._send_json(200, {"ok": True, "pending": True, "got": cur})
+            return
+        self._nas_write_commit(real, data)
+
+    def _nas_write_accumulate(self, real, cur, total, body):
+        """多块写入时累积缓冲；未收齐返回 None（调用方回 pending），收齐返回完整字节并清缓冲。"""
+        if total == 1:
+            return body
+        buf = Handler._NAS_WRITE_PENDING.setdefault(real, bytearray())
+        buf.extend(body)
+        if cur != total:
+            return None
+        data = bytes(buf)
+        Handler._NAS_WRITE_PENDING.pop(real, None)
+        return data
+
+    def _nas_write_commit(self, real, data):
+        """先写同目录临时文件再原子替换，避免写一半被读到；失败清临时文件并回 502。"""
+        tmp = real + ".photocraft-tmp"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, real)
+        except OSError as exc:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            self._send_json(502, {"error": "io_error", "message": str(exc)})
+            return
+        self._send_json(200, {"ok": True, "len": len(data)})
+
+    def _nas_list(self, qs):
+        """目录列表（pick 页面用）：只列目录与可打开文件，不含敏感元数据。"""
+        try:
+            real = self._acl_for((qs.get("dir") or [""])[0], need_write=False)
+        except NasAclError as exc:
+            self._send_json(exc.status, exc.payload)
+            return
+        try:
+            names = sorted(os.scandir(real), key=lambda e: e.name)
+        except FileNotFoundError:
+            self._send_json(404, {"error": "not_found"})
+            return
+        except OSError as exc:
+            self._send_json(502, {"error": "io_error", "message": str(exc)})
+            return
+        entries = []
+        for e in names:
+            if e.name.startswith("."):
+                continue
+            try:
+                if e.is_dir():
+                    entries.append({"name": e.name, "dir": True, "size": 0})
+                elif e.is_file():
+                    # pick 页自己也按扩展名过滤；这里只挡掉明显的垃圾大文件不必要，全列
+                    entries.append({"name": e.name, "dir": False, "size": e.stat().st_size})
+            except OSError:
+                continue
+        self._send_json(200, {"ok": True, "entries": entries})
+
+    def _nas_pick(self, qs):
+        """NAS 目录树选择器（同源 iframe，postMessage 回传所选绝对路径）。"""
+        mode = (qs.get("mode") or ["open"])[0]
+        name = (qs.get("name") or [""])[0]
+        user = self._get_gateway_user()
+        if user["uid"] is None:
+            self._send_json(401, {"error": "unauthenticated"})
+            return
+        import nas_pick
+        html = nas_pick.page(user["uid"], mode, name)
+        data = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
 
     def _handle_nas_get(self, sub_path, qs):
         user = self._get_gateway_user()
@@ -852,6 +1069,15 @@ class Server(ThreadingMixIn, UnixStreamServer):
 
 
 # ---- fnOS 开放 API 后端调用（仅服务端，token 不出进程）----
+class NasAclError(Exception):
+    """NAS 桥端点的统一拒绝异常：.status 是 HTTP 状态码，.payload 是 JSON 响应体。"""
+
+    def __init__(self, status, payload):
+        super().__init__(str(payload))
+        self.status = status
+        self.payload = payload
+
+
 class TrimApiError(Exception):
     def __init__(self, code, msg):
         super().__init__(f"{code}: {msg}")

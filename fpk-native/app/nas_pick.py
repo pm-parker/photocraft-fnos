@@ -1,0 +1,220 @@
+"""NAS 目录树选择器（/app/photocraft/nas/pick 的页面实现）。
+
+同源 iframe 内运行，选中后 postMessage 给父窗口：
+    {"fnosPick": {"path": "/vol1/...", "cancel": false}}
+
+open 模式：目录树 + 当前目录的文件列表（可打开格式高亮）。
+save 模式：目录树 + 文件名输入框（预填 suggested）。
+
+安全：所有目录列表请求带网关会话；后端 /nas/list 负责鉴权（本页只组织 UI）。
+"""
+
+import html
+import json
+import os
+
+# 可打开的扩展名（与 patched wasm 的 OPEN_EXTS 对齐，超出部分引擎自己会拒绝）
+OPEN_EXTS = {
+    "pcraft", "pdn", "ora", "xcf", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg",
+    "tif", "tiff", "tx", "webp", "gif", "bmp", "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm",
+    "ppm", "pam", "pfm", "dds", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom", "dc3", "iff",
+    "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf",
+    "rw2", "raf", "abr", "grd", "asl", "svg", "svgz", "aco", "act", "ase", "af", "afdesign",
+    "afphoto", "afpub",
+}
+
+_PAGE = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>选择文件</title>
+<style>
+  :root { --bg:#1e1e1e; --panel:#252526; --line:#333; --fg:#ddd; --dim:#888; --acc:#0e7bb8; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--fg); font:13px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;
+         display:flex; flex-direction:column; height:100vh; user-select:none; }
+  header { padding:10px 14px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:8px; }
+  header b { font-size:14px; }
+  header .cur { color:var(--dim); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  main { flex:1; display:flex; min-height:0; }
+  #tree { width:220px; border-right:1px solid var(--line); overflow:auto; padding:6px 0; }
+  #files { flex:1; overflow:auto; padding:8px; }
+  .node { padding:3px 8px 3px calc(10px + var(--d,0)*14px); cursor:pointer; white-space:nowrap;
+          border-radius:4px; display:flex; align-items:center; gap:6px; }
+  .node:hover { background:#2f2f2f; }
+  .node.sel { background:var(--acc); color:#fff; }
+  .node .tw { width:12px; color:var(--dim); font-size:10px; text-align:center; }
+  .file { padding:5px 10px; cursor:pointer; border-radius:4px; display:flex; gap:8px; align-items:center; }
+  .file:hover { background:#2f2f2f; }
+  .file.sel { background:var(--acc); color:#fff; }
+  .file.dis { color:var(--dim); cursor:default; }
+  .file.dis:hover { background:none; }
+  .file .sz { color:var(--dim); font-size:11px; margin-left:auto; }
+  .file.sel .sz { color:#cde; }
+  footer { padding:10px 14px; border-top:1px solid var(--line); display:flex; gap:8px; align-items:center; }
+  footer input { flex:1; background:#191919; border:1px solid var(--line); color:var(--fg);
+                 padding:6px 10px; border-radius:4px; font:inherit; }
+  button { background:var(--acc); color:#fff; border:0; padding:6px 18px; border-radius:4px;
+           font:inherit; cursor:pointer; }
+  button.ghost { background:none; border:1px solid var(--line); color:var(--fg); }
+  button:disabled { opacity:.5; cursor:default; }
+  #empty { color:var(--dim); padding:24px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <b>__TITLE__</b><span class="cur" id="cur"></span>
+</header>
+<main>
+  <div id="tree"><div class="node" style="--d:0" data-p="/vol1"><span class="tw">▸</span>vol1</div></div>
+  <div id="files"><div id="empty">正在加载…</div></div>
+</main>
+<footer>
+  __FOOTER__
+  <button class="ghost" id="cancel">取消</button>
+  <button id="ok" __OKDIS__>打开</button>
+</footer>
+<script>
+"use strict";
+const MODE = __MODE__;
+const state = { dir: null, file: null };
+const $ = (id) => document.getElementById(id);
+
+function human(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+  return (n / 1073741824).toFixed(2) + " GB";
+}
+function ext(p) { const i = p.lastIndexOf("."); return i < 0 ? "" : p.slice(i + 1).toLowerCase(); }
+function openable(name) { return MODE === "save" || __OPENEXTS__.has(ext(name)); }
+
+function post(path, cancel) {
+  parent.postMessage(JSON.stringify({ fnosPick: { path, cancel } }), "*");
+}
+
+async function listDir(dir) {
+  const r = await fetch("nas/list?dir=" + encodeURIComponent(dir));
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+
+async function showDir(dir) {
+  state.dir = dir; state.file = null;
+  $("cur").textContent = dir;
+  $("ok").disabled = true;
+  const box = $("files");
+  box.innerHTML = '<div id="empty">正在加载…</div>';
+  let entries;
+  try { entries = (await listDir(dir)).entries; }
+  catch (e) { box.innerHTML = '<div id="empty">读取失败：' + e.message + "</div>"; return; }
+  box.innerHTML = "";
+  const dirs = entries.filter((x) => x.dir).sort((a, b) => a.name.localeCompare(b.name));
+  const files = entries.filter((x) => !x.dir && openable(x.name)).sort((a, b) => a.name.localeCompare(b.name));
+  if (!dirs.length && !files.length) { box.innerHTML = '<div id="empty">此目录没有可打开的文件</div>'; return; }
+  for (const d of dirs) {
+    const row = document.createElement("div");
+    row.className = "file";
+    row.textContent = "📁 " + d.name;
+    row.onclick = () => showDir(dir === "/" ? "/" + d.name : dir + "/" + d.name);
+    box.appendChild(row);
+  }
+  for (const f of files) {
+    const row = document.createElement("div");
+    row.className = "file";
+    const nm = document.createElement("span"); nm.textContent = "🖼 " + f.name;
+    const sz = document.createElement("span"); sz.className = "sz"; sz.textContent = human(f.size || 0);
+    row.append(nm, sz);
+    row.onclick = () => {
+      box.querySelectorAll(".file.sel").forEach((x) => x.classList.remove("sel"));
+      row.classList.add("sel");
+      state.file = dir === "/" ? "/" + f.name : dir + "/" + f.name;
+      if (MODE === "save") $("name").value = f.name;
+      $("ok").disabled = false;
+    };
+    if (MODE === "open") row.ondblclick = () => post(state.file, false);
+    box.appendChild(row);
+  }
+}
+
+// 目录树懒加载
+$("tree").addEventListener("click", async (ev) => {
+  const node = ev.target.closest(".node");
+  if (!node) return;
+  const p = node.dataset.p;
+  const tw = node.querySelector(".tw");
+  const open = node.dataset.open === "1";
+  if (open) {  // 收起
+    node.dataset.open = "0";
+    tw.textContent = "▸";
+    let s = node.nextSibling;
+    while (s && +s.dataset.d > +node.dataset.d) { const nx = s.nextSibling; s.remove(); s = nx; }
+    return;
+  }
+  node.dataset.open = "1";
+  tw.textContent = "▾";
+  let entries = [];
+  try { entries = (await listDir(p)).entries.filter((x) => x.dir); } catch (e) { /* 忽略 */ }
+  let last = node;
+  for (const d of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    const child = document.createElement("div");
+    child.className = "node";
+    child.dataset.p = p === "/" ? "/" + d.name : p + "/" + d.name;
+    child.dataset.d = +node.dataset.d + 1;
+    child.style.setProperty("--d", child.dataset.d);
+    const label = document.createElement("span");
+    label.textContent = d.name;
+    const twc = document.createElement("span"); twc.className = "tw"; twc.textContent = "▸";
+    child.append(twc, label);
+    child.onclick = () => showDir(child.dataset.p);
+    last.after(child);
+    last = child;
+  }
+});
+
+$("cancel").onclick = () => post(null, true);
+$("ok").onclick = () => {
+  if (MODE === "save") {
+    const nm = $("name").value.trim();
+    if (!nm) return;
+    post((state.dir === "/" ? "" : state.dir) + "/" + nm, false);
+  } else if (state.file) {
+    post(state.file, false);
+  }
+};
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") post(null, true);
+  if (e.key === "Enter" && !$("ok").disabled) $("ok").click();
+});
+
+showDir("__START__");
+if (MODE === "save") $("name").focus();
+</script>
+</body>
+</html>
+"""
+
+
+def _starts():
+    """起始目录：常见用户目录存在则列出来，否则 /vol1。"""
+    return ["/vol1"]
+
+
+def page(uid, mode="open", suggested=""):
+    """渲染选择器页面。uid 目前只用于未来按用户定制起始目录。"""
+    title = "打开文件" if mode == "open" else "保存文件"
+    if mode == "save":
+        footer = '<input id="name" placeholder="文件名" value="%s">' % html.escape(suggested, quote=True)
+        ok_dis = "" if suggested else ""
+    else:
+        footer = '<span style="color:var(--dim);flex:1">选择要打开的文件</span>'
+        ok_dis = "disabled"
+    body = (
+        _PAGE.replace("__TITLE__", html.escape(title))
+        .replace("__MODE__", json.dumps("save" if mode == "save" else "open"))
+        .replace("__FOOTER__", footer)
+        .replace("__OKDIS__", ok_dis)
+        .replace("__START__", _starts()[0])
+        .replace("__OPENEXTS__", json.dumps(sorted(OPEN_EXTS)))
+    )
+    return body

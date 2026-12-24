@@ -1,0 +1,15 @@
+diff --git a/crates/ui-egui/src/services.rs b/crates/ui-egui/src/services.rs
+index 1572fb2..7e19206 100644
+--- a/crates/ui-egui/src/services.rs
++++ b/crates/ui-egui/src/services.rs
+@@ -700,6 +700,10 @@ pub struct Services {
+     /// Files delivered asynchronously (web drag-and-drop): drained every frame and opened as
+     /// documents.
+     pub inbox: Option<Inbox>,
++    /// Files a host reads asynchronously **by path** (a NAS package shell, for example):
++    /// `(path, bytes)` queued once the read finishes; drained every frame through
++    /// [`PhotocraftApp::open_file`], so each document keeps its file for File › Save.
++    pub host_open_inbox: Option<std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>>,
+     /// Files delivered asynchronously for a drop onto the active document's canvas (web
+     /// drag-and-drop, routed by [`PhotocraftApp::dropped_on_canvas`]): placed as layers like a
+     /// desktop canvas drop (Place Embedded, each in Free Transform).

@@ -7,9 +7,11 @@ SOCK=/tmp/pc-test.sock
 LOG=/tmp/pc-test.log
 rm -f "$SOCK" "$LOG"
 mkdir -p /tmp/pcwww/app/chunks && echo '<html>x</html>' > /tmp/pcwww/index.html && echo 'js' > /tmp/pcwww/a.js && printf 'w' > /tmp/pcwww/app/x.part-aa && printf '\x1f\x8b\x08\x00' > /tmp/pcwww/app/chunks/pc-0123456789abcdef-00.part && echo '{}' > /tmp/pcwww/app/chunks.json
+# NAS 端点测试夹具（网关身份头在无 socket 模式下注入 admin——server.py 的 _get_gateway_user 直连 socket 时无头则 uid=None）
+mkdir -p /tmp/nas-fixture/Photos && printf 'hello nas' > /tmp/nas-fixture/Photos/a.png && printf 'BBBB' > /tmp/nas-fixture/Photos/b.psd
 # NAS 文件代理夹具：高压缩比文件（走 gzip）+ 随机文件（回退原字节）+ >2 片的大文件
 mkdir -p /tmp/pcnas && head -c 300000 /dev/zero > /tmp/pcnas/zero.bin && head -c 200000 /dev/urandom > /tmp/pcnas/rand.bin && head -c 1500000 /dev/urandom > /tmp/pcnas/big.bin
-SOCKET_PATH=$SOCK WWW_DIR=/tmp/pcwww PC_TEST_ACL_ROOTS=/tmp/pcnas python3 fpk-native/app/server.py 2>"$LOG" &
+SOCKET_PATH=$SOCK WWW_DIR=/tmp/pcwww PC_TEST_ACL_ROOTS=/tmp/pcnas:/tmp/nas-fixture python3 fpk-native/app/server.py 2>"$LOG" &
 SRV=$!
 sleep 0.8
 python3 - <<'PY'
@@ -61,6 +63,18 @@ cases=[("入口无尾斜杠","GET /app/photocraft HTTP/1.1\r\n"+H,"301","/app/ph
        ("nas 禁系统路径","GET /app/photocraft/api/nas/file?path=/etc/passwd HTTP/1.1\r\n"+HU,"403","forbidden_path"),
        ("nas 未知子路由","GET /app/photocraft/api/nas/none HTTP/1.1\r\n"+HU,"404",None),
        ("api 不可缓存","GET /app/photocraft/api/nas/status HTTP/1.1\r\n"+H,"200","no-store")]
+G="X-Trim-Userid: 1000\r\nX-Trim-Username: tester\r\n"
+cases += [
+    ("me 无身份","GET /app/photocraft/me HTTP/1.1\r\n"+H,"200",None),
+    ("stat 有身份","GET /app/photocraft/nas/stat?path=/tmp/nas-fixture/Photos/a.png HTTP/1.1\r\n"+G+H,"200","\"len\":9"),
+    ("stat 无身份","GET /app/photocraft/nas/stat?path=/tmp/nas-fixture/Photos/a.png HTTP/1.1\r\n"+H,"401",None),
+    ("stat 越权路径","GET /app/photocraft/nas/stat?path=/etc/passwd HTTP/1.1\r\n"+G+H,"403",None),
+    ("read 全文","GET /app/photocraft/nas/read?path=/tmp/nas-fixture/Photos/a.png HTTP/1.1\r\n"+G+H,"200","hello nas"),
+    ("read Range","GET /app/photocraft/nas/read?path=/tmp/nas-fixture/Photos/a.png HTTP/1.1\r\nRange: bytes=0-3\r\n"+G+H,"206","bytes 0-3/9"),
+    ("read 404","GET /app/photocraft/nas/read?path=/tmp/nas-fixture/Photos/none.png HTTP/1.1\r\n"+G+H,"404",None),
+    ("list 目录","GET /app/photocraft/nas/list?dir=/tmp/nas-fixture/Photos HTTP/1.1\r\n"+G+H,"200","a.png"),
+    ("pick 页","GET /app/photocraft/nas/pick?mode=open HTTP/1.1\r\n"+G+H,"200","fnosPick"),
+]
 ok=0
 for name,r,code,must in cases:
     out=req(r); first=out.split('\r\n')[0]; bodytxt=out.split('\r\n\r\n',1)[-1]

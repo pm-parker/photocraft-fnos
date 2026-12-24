@@ -106,8 +106,29 @@ fi
 # 极速加载优化（native 主线）：把上游 33 MiB gzip 大分片转成 24 个 ~1.4 MiB 独立 gzip 小分片，
 # 配合 fpk-native/app/turbo-boot.js 实现 6 路并发 + DecompressionStream 自解压 + IndexedDB 永久缓存 + 进度条。
 # 不发 Content-Encoding（HTTP 局域网 Chrome 不宣告 br，强塞会 Failed to fetch；与上游 *.part-* 同一原理）。
-# 远程中继实测 0.46 MB/s 且偶发断流，原版串行 2 大分片要 45s+ 且断一次就要重下全部。
+# 文件名带 wasm 内容 hash，版本变更即换名，可 immutable 一年。
 TURBO_CACHE="$ROOT/.cache/turbo"
+# 路线 2（0.28.0+）：上游 wasm 源码重编译（trunk + patches/fnos-services.patch），换掉缓存站里的上游 wasm。
+# patched wasm 相对路径引用 boot/snippets 与上游一致，直接覆盖 photocraft-web_bg.wasm 即可；
+# 文件名 hash 由 optimize-site.mjs 按内容重算，分片/引导模块自动对齐。
+PATCHED_WASM="$ROOT/.cache/fnos-wasm/photocraft-web_bg.wasm"
+if [ -f "$PATCHED_WASM" ]; then
+  echo "[fnos] using patched wasm ($(du -h "$PATCHED_WASM" | cut -f1))"
+  cp "$PATCHED_WASM" "$CACHE/photocraft-web_bg.wasm"
+  # wasm-bindgen 三件套必须同源：胶水 JS + snippets 随 wasm 一起换，否则运行时
+  # "module is not instantiated"（import 签名不匹配）。glue 引用固定名
+  # photocraft-web_bg.wasm，snippets 路径相对 app/ 目录。
+  PATCHED_GLUE="$ROOT/.cache/fnos-wasm/photocraft-web.js"
+  if [ -f "$PATCHED_GLUE" ]; then
+    cp "$PATCHED_GLUE" "$CACHE/app/photocraft-web.js"
+    rm -rf "$CACHE/app/snippets" && cp -r "$ROOT/.cache/fnos-wasm/snippets" "$CACHE/app/snippets"
+    echo "[fnos] glue JS + snippets synced ($(find "$ROOT/.cache/fnos-wasm/snippets" -type f | wc -l) files)"
+  else
+    echo "[fnos] WARN: patched glue JS 缺失（先跑新版 build-fnos-wasm.sh）— 沿用上游胶水，wasm 接口若变会崩" >&2
+  fi
+else
+  echo "[fnos] no patched wasm at .cache/fnos-wasm/ — using upstream stock wasm"
+fi
 if [ "$VARIANT" = native ]; then
   rm -rf "$PKG/app/www" && mkdir -p "$PKG/app/www"
   cp -a "$CACHE/." "$PKG/app/www/"

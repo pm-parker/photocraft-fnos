@@ -1,0 +1,263 @@
+//! fnOS (飞牛) host bridge: NAS file access through the app's own origin.
+//!
+//! The fpk serves this app at `/app/photocraft/` behind fnOS's gateway, which authenticates
+//! the session. The package's `server.py` exposes a small same-origin API next to the site:
+//!
+//! - `nas/read?path=...` (+ optional `Range`) → raw bytes
+//! - `nas/write?path=...&chunk=N/M` (POST body = raw bytes) → JSON `{"ok":true}`
+//! - `nas/stat?path=...` → JSON `{"ok":true,"len":N,"mtime":N}`
+//! - `nas/pick?mode=open|save&name=...` → HTML folder-tree page (a same-origin iframe)
+//!
+//! Every request carries the fnOS gateway session, so the NAS applies the user's own file
+//! permissions. Paths must be absolute (`/vol1/...`); relative paths are rejected.
+//!
+//! Reads are always asynchronous (`nas_read_async`, chunked over `fetch`): a synchronous
+//! XHR blocks the main thread while the render loop runs, which deadlocks the page. Writes
+//! keep a chunked synchronous XHR (`nas_write_sync`): the save dialog shows a blocking job
+//! anyway, and on GPU-rendered pages (every real device) the main thread is idle between
+//! frames. Chunked so even a large export stays well inside browser limits.
+
+use wasm_bindgen::JsCast as _;
+use wasm_bindgen_futures::JsFuture;
+
+/// True when the app is served by the fnOS package (path probe, cached per thread).
+pub fn enabled() -> bool {
+    thread_local! {
+        static ENABLED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; // 0 unknown, 1 no, 2 yes
+    }
+    match ENABLED.get() {
+        1 => false,
+        2 => true,
+        _ => {
+            let w = web_sys::window();
+            let path = w.as_ref().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
+            let search = w.as_ref().and_then(|w| w.location().search().ok()).unwrap_or_default();
+            // The fnOS package serves the app below /app/photocraft; `?fnos=1` lets a host
+            // (and a local mock of one) opt in explicitly when it serves the site elsewhere.
+            let yes = path.contains("/app/photocraft") || search.contains("fnos=1");
+            ENABLED.set(if yes { 2 } else { 1 });
+            yes
+        }
+    }
+}
+
+fn js_err(e: wasm_bindgen::JsValue) -> String {
+    format!("{e:?}")
+}
+
+fn enc_component(s: &str) -> String {
+    // encodeURIComponent via the global object (js_sys has no direct binding for it).
+    let global = js_sys::global();
+    match js_sys::Reflect::get(&global, &"encodeURIComponent".into())
+        .ok()
+        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+    {
+        Some(f) => f
+            .call1(&wasm_bindgen::JsValue::UNDEFINED, &s.into())
+            .and_then(|v| v.as_string().ok_or_else(|| "non-string result".into()))
+            .unwrap_or_else(|_| s.to_string()),
+        None => s.to_string(),
+    }
+}
+
+/// One synchronous same-origin XHR with a body. Only for small request/response payloads
+/// (chunked writes, `nas/stat`): a synchronous XHR competes with the render loop and must
+/// never carry a full document read.
+fn xhr(url: &str, method: &str, body: Option<&[u8]>, range: Option<&str>) -> Result<(u16, Vec<u8>, Option<String>), String> {
+    let req = web_sys::XmlHttpRequest::new().map_err(|_| "no XHR")?;
+    req.open_with_async(method, url, false).map_err(js_err)?;
+    if let Some(r) = range {
+        req.set_request_header("Range", r).map_err(js_err)?;
+    }
+    match body {
+        Some(bytes) => req.send_with_opt_u8_array(Some(bytes)).map_err(js_err)?,
+        None => req.send().map_err(js_err)?,
+    }
+    if req.ready_state() != 4 {
+        return Err("request did not complete".into());
+    }
+    let status = req.status().map_err(js_err)?;
+    let content_range = req.get_response_header("Content-Range").ok().flatten();
+    let buf = req.response().map_err(js_err)?;
+    Ok((status, js_sys::Uint8Array::new(&buf).to_vec(), content_range))
+}
+
+/// One async `fetch` for a byte range. Returns `(status, bytes, content-range)`.
+async fn fetch_range(url: &str, range: Option<String>, body: Option<Vec<u8>>) -> Result<(u16, Vec<u8>, Option<String>), String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let init = web_sys::RequestInit::new();
+    init.set_method(if body.is_some() { "POST" } else { "GET" });
+    init.set_mode(web_sys::RequestMode::SameOrigin);
+    if let Some(bytes) = body {
+        let arr = js_sys::Uint8Array::from(bytes.as_slice());
+        init.set_body(&arr.into());
+    }
+    let headers = js_sys::Object::new();
+    if let Some(r) = &range {
+        js_sys::Reflect::set(&headers, &"Range".into(), &r.into()).map_err(js_err)?;
+    }
+    init.set_headers(&headers);
+    let request = window.fetch_with_str_and_init(url, &init);
+    let resp: web_sys::Response = JsFuture::from(request).await.map_err(js_err)?.dyn_into().map_err(|_| "not a Response")?;
+    let status = resp.status();
+    let content_range = resp.headers().get("Content-Range").ok().flatten();
+    if !(200..300).contains(&status) {
+        let text = resp.text().ok();
+        let detail = match text {
+            Some(p) => JsFuture::from(p).await.ok().and_then(|v| v.as_string()).unwrap_or_default(),
+            None => String::new(),
+        };
+        let detail: String = detail.chars().take(200).collect();
+        return Err(format!("HTTP {status}: {detail}"));
+    }
+    let buf = JsFuture::from(resp.array_buffer().map_err(js_err)?).await.map_err(js_err)?;
+    Ok((status, js_sys::Uint8Array::new(&buf).to_vec(), content_range))
+}
+
+/// Chunk size for NAS reads: LAN-fast, yet each round-trip stays bounded.
+const READ_CHUNK: usize = 8 * 1024 * 1024;
+
+/// GET bytes from the NAS (`nas/read`), chunked with HTTP Range, asynchronously.
+/// Servers without Range support answer 200 with the whole body, which also works.
+pub async fn nas_read_async(path: &str) -> Result<Vec<u8>, String> {
+    if !path.starts_with('/') {
+        return Err(format!("not an absolute NAS path: {path:?}"));
+    }
+    let base = format!("nas/read?path={}", enc_component(path));
+    let (mut out, mut total, mut from) = (Vec::new(), None, 0usize);
+    loop {
+        let range = total.map(|t| format!("bytes={from}-{}", (from + READ_CHUNK).min(t) - 1));
+        let (status, bytes, content_range) = fetch_range(&base, range, None).await?;
+        if !(200..300).contains(&status) {
+            return Err(format!("HTTP {status} on {base}"));
+        }
+        if total.is_none() {
+            match content_range {
+                // 206 Partial Content: `bytes from-end/total`
+                Some(cr) => {
+                    let total_str = cr.rsplit('/').next().unwrap_or("0");
+                    total = total_str.parse::<usize>().ok();
+                }
+                None => return Ok(bytes), // 200: server ignored Range and sent everything
+            }
+        }
+        out.extend_from_slice(&bytes);
+        match total {
+            Some(t) if out.len() >= t => return Ok(out),
+            None => return Ok(out),
+            _ => from += bytes.len(),
+        }
+    }
+}
+
+/// POST bytes to the NAS (`nas/write`), replacing the file, in `READ_CHUNK` blocks the
+/// server concatenates (`chunk=N/M`). Synchronous: `Services::write` is a synchronous
+/// signature and the save dialog already blocks the document.
+pub fn nas_write_sync(path: &str, bytes: &[u8]) -> Result<(), String> {
+    if !path.starts_with('/') {
+        return Err(format!("not an absolute NAS path: {path:?}"));
+    }
+    let base = format!("nas/write?path={}", enc_component(path));
+    let chunks = bytes.len().div_ceil(READ_CHUNK).max(1);
+    for (i, at) in (0..bytes.len()).step_by(READ_CHUNK).enumerate() {
+        let end = (at + READ_CHUNK).min(bytes.len());
+        let url = format!("{base}&chunk={}/{}", i + 1, chunks);
+        let (status, _, _) = xhr(&url, "POST", Some(&bytes[at..end]), None)?;
+        if !(200..300).contains(&status) {
+            return Err(format!("HTTP {status} writing chunk {}/{} to {path}", i + 1, chunks));
+        }
+    }
+    Ok(())
+}
+
+/// Size and modification time of a NAS file (`nas/stat`), for save-conflict detection.
+/// Small payload, so the synchronous XHR is safe here.
+pub fn nas_stat_sync(path: &str) -> Option<photocraft_ui_egui::FileStamp> {
+    if !path.starts_with('/') {
+        return None;
+    }
+    let url = format!("nas/stat?path={}", enc_component(path));
+    let Ok((status, raw, _)) = xhr(&url, "GET", None, None) else { return None };
+    if !(200..300).contains(&status) {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let len = v.get("len")?.as_u64()?;
+    let mtime = v.get("mtime").and_then(|m| m.as_f64()).map(|secs| {
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs_f64(secs.max(0.0))
+    });
+    Some(photocraft_ui_egui::FileStamp { len, modified: mtime })
+}
+
+/// Open the fnOS folder tree and answer with the picked absolute path (`None` = cancel).
+///
+/// Shows `nas/pick` (a server-generated folder tree) in a same-origin overlay iframe and
+/// awaits its `postMessage` result: JSON `{"fnosPick": {"path": "...", "cancel": true?}}`.
+pub async fn pick(mode: &str, suggested: Option<&str>) -> Option<String> {
+    let window = web_sys::window()?;
+    let document = window.document()?;
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    let tx = std::rc::Rc::new(tx);
+
+    let handler = {
+        let tx = tx.clone();
+        wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
+            let Ok(me) = e.dyn_into::<web_sys::MessageEvent>() else { return };
+            let Some(data) = me.data().as_string() else { return };
+            let parsed: Option<(String, bool)> = serde_json::from_str(&data)
+                .ok()
+                .and_then(|v: serde_json::Value| {
+                    let p = v.get("fnosPick")?;
+                    Some((
+                        p.get("path")?.as_str()?.to_string(),
+                        p.get("cancel").and_then(|c| c.as_bool()).unwrap_or(false),
+                    ))
+                });
+            if let Some((path, cancel)) = parsed {
+                let _ = tx.send(if cancel { None } else { Some(path) });
+            }
+        })
+    };
+    window
+        .add_event_listener_with_callback("message", handler.as_ref().unchecked_ref())
+        .ok()?;
+
+    let overlay = document.create_element("div").ok()?;
+    let _ = overlay.set_attribute(
+        "style",
+        "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99999;display:flex;align-items:center;justify-content:center;",
+    );
+    let frame = document.create_element("iframe").ok()?;
+    let mut url = format!("nas/pick?mode={mode}");
+    if let Some(name) = suggested {
+        url.push_str("&name=");
+        url.push_str(&enc_component(name));
+    }
+    let _ = frame.set_attribute("src", &url);
+    let _ = frame.set_attribute("style", "width:720px;height:540px;border:0;border-radius:8px;background:#1e1e1e;");
+    let _ = overlay.append_child(&frame);
+    let body = document.body()?;
+    let _ = body.append_child(&overlay);
+
+    // Yield to the browser event queue in ~16 ms steps until the picker answers, so the
+    // iframe stays interactive while this loop polls the channel.
+    let result = loop {
+        let tick = js_sys::Promise::new(&mut |resolve: js_sys::Function, _reject: js_sys::Function| {
+            if let Some(w) = web_sys::window() {
+                let cb = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+                    let _ = resolve.call0(&wasm_bindgen::JsValue::UNDEFINED);
+                });
+                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), 16);
+                cb.forget();
+            }
+        });
+        let _ = JsFuture::from(tick).await;
+        if let Ok(msg) = rx.try_recv() {
+            break msg;
+        }
+    };
+
+    let _ = overlay.remove();
+    let _ = window.remove_event_listener_with_callback("message", handler.as_ref().unchecked_ref());
+    result
+}

@@ -1,0 +1,18 @@
+diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
+index f0fe90c..7abaf07 100644
+--- a/crates/ui-egui/src/app/frame.rs
++++ b/crates/ui-egui/src/app/frame.rs
+@@ -141,6 +141,13 @@ impl PhotocraftApp {
+                 self.open_failed(&name, &e);
+             }
+         }
++        let by_path: Vec<(String, Vec<u8>)> =
++            self.services.host_open_inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
++        for (path, bytes) in by_path {
++            if let Err(e) = self.open_file(&path, &bytes) {
++                self.open_failed(&crate::file_open::display_name(&path), &e);
++            }
++        }
+         // Web drops onto the canvas, read since the last frame: placed below, one at a time.
+         self.queue_web_places();
+         // Finder double-click / Open With / Dock drops (macOS open-documents events).
