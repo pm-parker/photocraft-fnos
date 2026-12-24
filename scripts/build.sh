@@ -129,6 +129,13 @@ if [ -f "$PATCHED_WASM" ]; then
 else
   echo "[fnos] no patched wasm at .cache/fnos-wasm/ — using upstream stock wasm"
 fi
+
+# 按需字体（craft-fonts）：wasm 启动后拉 fonts/manifest.txt（404 也容忍，但打了就零 404）。
+# .cache/pc-fonts/fonts/ 由 scripts/sync-craft-fonts.sh 生成（CJK+Latin 子集，~38MiB）。
+if [ -d "$ROOT/.cache/pc-fonts/fonts" ]; then
+  rm -rf "$CACHE/fonts" && cp -r "$ROOT/.cache/pc-fonts/fonts" "$CACHE/fonts"
+  echo "[fnos] fonts synced ($(find "$CACHE/fonts" -type f | wc -l) files, $(du -sh "$CACHE/fonts" | cut -f1))"
+fi
 if [ "$VARIANT" = native ]; then
   rm -rf "$PKG/app/www" && mkdir -p "$PKG/app/www"
   cp -a "$CACHE/." "$PKG/app/www/"

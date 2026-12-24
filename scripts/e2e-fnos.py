@@ -39,8 +39,10 @@ ARGS = [
 
 
 def launch(p):
-    # no-sandbox 沙箱缺 libnspr4；用本机 Chrome for Testing（studio-shot.py 同款）
-    return p.chromium.launch(headless=True, executable_path="/tmp/cft/chrome-linux64/chrome", args=ARGS)
+    import os
+    # 可用 PC_CHROME 覆盖；默认用 playwright 自带 chromium-1228（依赖齐全）
+    exe = os.environ.get("PC_CHROME", os.path.expanduser("~/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome"))
+    return p.chromium.launch(headless=True, executable_path=exe, args=ARGS)
 
 
 def ctx_new(browser, reuse=True):
@@ -133,7 +135,7 @@ def probe_app(page, path=None):
     print("canvas:", canvas)
     me = None
     try:
-        me = page.evaluate("fetch('/app/photocraft/api/nas/me', { credentials: 'include' }).then(r => r.text())")
+        me = page.evaluate("fetch('/app/photocraft/api/nas/status', { credentials: 'include' }).then(r => r.text())")
     except Exception as e:
         me = "ERR " + str(e)[:120]
     print("me:", str(me)[:200])
