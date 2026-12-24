@@ -264,9 +264,12 @@ class Handler(SimpleHTTPRequestHandler):
     # 与 /api/nas/* 的差别：这些给 patched wasm 直接用（相对路径 nas/...），
     # 语义是「以登录用户身份读写整个授权空间」，ACL 检查与 /api/nas/file 相同。
 
-    def _acl_for(self, real_p, need_write):
+    def _acl_for(self, real_p, need_write, browse=False):
         """网关身份 + symlink 解析 + 禁区 + ACL 一步到位。
-        通过返回绝对路径；失败抛 NasAclError（.status/.payload 给调用方直接回给客户端）。"""
+        通过返回绝对路径；失败抛 NasAclError（.status/.payload 给调用方直接回给客户端）。
+        browse=True 用于目录浏览类端点（list/pick 树）：授权边界内即放行（/vol1 挂载点
+        本身 checkUserACL 不可读，但其下用户空间可读——实测 fnOS 1.2.1202）。
+        stat/read/write 永远走逐文件 ACL。"""
         user = self._get_gateway_user()
         if user["uid"] is None:
             raise NasAclError(401, {"error": "unauthenticated", "message": "缺少网关用户身份头"})
@@ -276,6 +279,10 @@ class Handler(SimpleHTTPRequestHandler):
         real = os.path.realpath(norm_p)
         if is_forbidden_path(real):
             raise NasAclError(403, {"error": "forbidden_path", "message": "禁止访问系统路径"})
+        if browse:
+            if not has_access(user["uid"], real, need_write):
+                raise NasAclError(403, {"error": "acl_denied", "message": "无权访问该路径"})
+            return real
         try:
             readable, writable = check_user_acl(user["uid"], real)
         except TrimApiError as exc:
@@ -407,9 +414,10 @@ class Handler(SimpleHTTPRequestHandler):
         self._send_json(200, {"ok": True, "len": len(data)})
 
     def _nas_list(self, qs):
-        """目录列表（pick 页面用）：只列目录与可打开文件，不含敏感元数据。"""
+        """目录列表（pick 页面用）：只列目录与可打开文件，不含敏感元数据。
+        browse 模式：授权边界内即放行（/vol1 边界目录本身 checkUserACL false 但子路径可读，实测）。"""
         try:
-            real = self._acl_for((qs.get("dir") or [""])[0], need_write=False)
+            real = self._acl_for((qs.get("dir") or [""])[0], need_write=False, browse=True)
         except NasAclError as exc:
             self._send_json(exc.status, exc.payload)
             return
@@ -1198,6 +1206,17 @@ def check_user_acl(uid, path):
     if isinstance(data, dict):
         return bool(data.get("readable")), bool(data.get("writable"))
     return False, False
+
+
+def has_access(uid, path, need_write=False):
+    """授权边界内即放行（fnOS 语义：边界目录本身可能不可读，但其下用户文件可读）。
+    实测：checkUserACL(/vol1) → readable:false，但 /vol1/1000、/vol1/1000/Photos 全绿 ——
+    /vol1 只是挂载点/边界，不能用它自身的 ACL 否决子路径。授权边界判定（双层第一层）
+    已在 check_user_acl 内完成（path_in_grant_roots + 禁区），这里只负责第二层：
+    「边界内 = 用户可见空间 = 可访问」。browse 类端点（list/pick 树）用本函数，
+    stat/read/write 仍走 check_user_acl 逐文件校验。"""
+    rp = os.path.realpath(path)
+    return path_in_grant_roots(rp, uid)
 
 
 def convert_display_path(path, language="zh-CN"):

@@ -94,7 +94,10 @@ function post(path, cancel) {
 }
 
 async function listDir(dir) {
-  const r = await fetch("nas/list?dir=" + encodeURIComponent(dir));
+  // 绝对路径 fetch：本页 URL 是 /app/photocraft/nas/pick，相对 fetch 会变成 /nas/nas/list（实测踩坑）。
+  // 用 location.pathname 算出应用前缀，拼 /nas/list。
+  const APP_PREFIX = location.pathname.replace(/\\/nas\\/pick$/, "");
+  const r = await fetch(APP_PREFIX + "/nas/list?dir=" + encodeURIComponent(dir));
   if (!r.ok) throw new Error("HTTP " + r.status);
   return r.json();
 }
@@ -196,8 +199,16 @@ if (MODE === "save") $("name").focus();
 
 
 def _starts():
-    """起始目录：常见用户目录存在则列出来，否则 /vol1。"""
-    return ["/vol1"]
+    """起始目录：优先用户个人空间 /vol1/<uid>（checkUserACL 实测全绿），
+    /vol1 只是挂载点边界（边界目录本身 ACL false，作为树根展示可以，但作为
+    默认展开目录会误导用户——他们要找的是自己的文件）。"""
+    uid = 1000
+    try:
+        uid = int(os.environ.get("PC_UID") or 1000)
+    except ValueError:
+        pass
+    home = f"/vol1/{uid}"
+    return [home if os.path.isdir(home) else "/vol1"]
 
 
 def page(uid, mode="open", suggested=""):
@@ -215,6 +226,6 @@ def page(uid, mode="open", suggested=""):
         .replace("__FOOTER__", footer)
         .replace("__OKDIS__", ok_dis)
         .replace("__START__", _starts()[0])
-        .replace("__OPENEXTS__", json.dumps(sorted(OPEN_EXTS)))
+        .replace("__OPENEXTS__", "new Set(" + json.dumps(sorted(OPEN_EXTS)) + ")")
     )
     return body
