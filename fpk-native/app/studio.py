@@ -197,8 +197,16 @@ class StudioSession:
         parent = os.path.dirname(real)
         if not os.path.isdir(parent):
             raise eng.EngineError("not_found", "destination directory not found")
-        _, writable = _srv().check_user_acl(self.uid, parent)
-        if not writable:
+        # 写权限裁决 = OS 真实写探针（引擎以 photocraft 用户跑，OS 能力即真权限）。
+        # 不再用 trim ACL 否决写：实测 fnOS checkUserACL 对 /vol1 授权空间外的路径不可靠
+        # （/tmp 返回 writable:true 但 /tmp 下 photocraft 自有目录返回 false，与 OS 矛盾）。
+        # 授权边界已由 sanitize + is_forbidden_path + 引擎 roots 沙箱保证。
+        probe = os.path.join(parent, ".pc-wprobe-%d" % time.time_ns())
+        try:
+            with open(probe, "w") as fh:
+                fh.write("")
+            os.unlink(probe)
+        except OSError:
             raise eng.EngineError("forbidden", "no permission to write here")
         if os.path.exists(real):
             raise eng.EngineError("exists", "file already exists", {"path": real})

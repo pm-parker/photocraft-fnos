@@ -239,6 +239,10 @@ if os.path.exists(out_path):
     check("saved is PNG", magic == b"\x89PNG\r\n\x1a\n")
     send({"t": "save", "ref": 7, "path": out_path})
     m = expect(lambda m: is_reply(m, 7))
+    if m.t == "err" and m.obj.get("code") == "busy":
+        time.sleep(1.0)  # saved 应答后 _push_doc 仍在后台（瞬态 busy 窗口），稍候重发
+        send({"t": "save", "ref": 7, "path": out_path})
+        m = expect(lambda m: is_reply(m, 7))
     check("save existing → exists", m.t == "err" and m.obj.get("code") == "exists", json.dumps(m.obj)[:100])
 
 # ---- save 到系统路径必须拒绝 ----
