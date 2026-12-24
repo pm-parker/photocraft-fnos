@@ -52,7 +52,11 @@ start_app() {
 
   rm -f "$SOCKET_PATH"
   log_msg "Starting PhotoCraft native server..."
+  # ACL 授权目录：unset 时 server.py 内部 fallback 到 trim.file.listVolumeRoots
+  #（用户可见根）。生产包默认 unset，即“整个用户可见空间可读写”——与原版
+  # PhotoCraft 独立版“整盘可访问”的语义一致，也符合 fnOS“应用拿用户授权后全空间读写”的授权模型。
   GATEWAY_PREFIX="$GATEWAY_PREFIX" WWW_DIR="$WWW_DIR" SOCKET_PATH="$SOCKET_PATH" \
+    ${PC_GRANT_ROOTS:+PC_GRANT_ROOTS="$PC_GRANT_ROOTS"} \
     "$PYTHON_BIN" "${TRIM_APPDEST}/server.py" >>"$LOG_FILE" 2>&1 &
   echo "$!" >"$PID_FILE"
 

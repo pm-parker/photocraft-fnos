@@ -1115,9 +1115,56 @@ def trim_api(req, data, timeout=5.0):
     return payload.get("data")
 
 
+def grant_roots():
+    """授权根目录列表（realpath 规范化）。优先级：
+    1. PC_TEST_ACL_ROOTS（本地回归旁路，仅测试脚本设置）
+    2. PC_GRANT_ROOTS（应用配置的授权空间，冒号分隔）
+    3. trim.file.listVolumeRoots —— fnOS 用户可见存储根（个人空间/共享库）
+    授权语义：fnOS 的 ACL 是「应用代表用户访问其可见空间」；应用自身的授权在安装时
+    已由应用中心授予（/vol1 全盘），因此这里以“登录用户的可见根”为授权边界，
+    任何不在根下的路径（含 /etc 等系统区）一律 403。结果按请求缓存（TTL 300s）。"""
+    global _GRANT_ROOTS_CACHE, _GRANT_ROOTS_TS
+    now = time.time()
+    if _GRANT_ROOTS_CACHE is not None and now - _GRANT_ROOTS_TS < 300:
+        return _GRANT_ROOTS_CACHE
+    env = os.environ.get("PC_TEST_ACL_ROOTS") or os.environ.get("PC_GRANT_ROOTS")
+    if env:
+        roots = [os.path.realpath(p) for p in env.split(":") if p]
+    else:
+        roots = []
+        try:
+            data = trim_api("trim.file.listVolumeRoots", {}, timeout=3.0)
+            items = data if isinstance(data, list) else data.get("result", []) if isinstance(data, dict) else []
+            for it in items or []:
+                p = it.get("path") if isinstance(it, dict) else it
+                if p:
+                    roots.append(os.path.realpath(p))
+        except (TrimApiError, OSError) as exc:
+            # listVolumeRoots 失败不致密：返回空授权集（全部 403，fail-closed）并记日志，
+            # 300s TTL 后会重试。绝不能因拿不到根就放开边界。
+            sys.stderr.write(f"photocraft: listVolumeRoots failed ({exc}); grant roots empty, all paths will be denied\n")
+    _GRANT_ROOTS_CACHE = roots
+    _GRANT_ROOTS_TS = now
+    return roots
+
+
+_GRANT_ROOTS_CACHE = None
+_GRANT_ROOTS_TS = 0.0
+
+
+def path_in_grant_roots(real_path):
+    """realpath 后的路径是否落在任一授权根下（根本身也算）。"""
+    rp = os.path.realpath(real_path)
+    for root in grant_roots():
+        if rp == root or rp.startswith(root + os.sep):
+            return True
+    return False
+
+
 def check_user_acl(uid, path):
-    """返回 (readable, writable)。“应用拿到授权后仍需按当前用户 uid 检查”是 fnOS 文档的硬要求：
-    授权给的是应用运行用户（photocraft）的 ACL，不等于当前登录用户有权读这个文件。"""
+    """返回 (readable, writable)。"应用拿到授权后仍需按当前用户 uid 检查"是 fnOS 文档的硬要求：
+    授权给的是应用运行用户（photocraft）的 ACL，不等于当前登录用户有权读这个文件。
+    0.28.1 起双层：先授权目录边界（path_in_grant_roots），再 trim.file.checkUserACL。"""
     # 本地回归用旁路（仅测试脚本设置；生产环境不设此变量，永远走 trim API）
     test_roots = os.environ.get("PC_TEST_ACL_ROOTS")
     if test_roots:
@@ -1126,6 +1173,8 @@ def check_user_acl(uid, path):
             root = os.path.realpath(root)
             if rp == root or rp.startswith(root + os.sep):
                 return True, True
+        return False, False
+    if not path_in_grant_roots(path):
         return False, False
     data = trim_api("trim.file.checkUserACL", {"uid": uid, "path": path})
     # data: [{path, readable, writable, deletable}]

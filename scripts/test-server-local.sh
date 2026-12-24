@@ -66,7 +66,7 @@ cases=[("入口无尾斜杠","GET /app/photocraft HTTP/1.1\r\n"+H,"301","/app/ph
 G="X-Trim-Userid: 1000\r\nX-Trim-Username: tester\r\n"
 cases += [
     ("me 无身份","GET /app/photocraft/me HTTP/1.1\r\n"+H,"200",None),
-    ("stat 有身份","GET /app/photocraft/nas/stat?path=/tmp/nas-fixture/Photos/a.png HTTP/1.1\r\n"+G+H,"200","\"len\":9"),
+    ("stat 有身份","GET /app/photocraft/nas/stat?path=/tmp/nas-fixture/Photos/a.png HTTP/1.1\r\n"+G+H,"200","len\": 9"),
     ("stat 无身份","GET /app/photocraft/nas/stat?path=/tmp/nas-fixture/Photos/a.png HTTP/1.1\r\n"+H,"401",None),
     ("stat 越权路径","GET /app/photocraft/nas/stat?path=/etc/passwd HTTP/1.1\r\n"+G+H,"403",None),
     ("read 全文","GET /app/photocraft/nas/read?path=/tmp/nas-fixture/Photos/a.png HTTP/1.1\r\n"+G+H,"200","hello nas"),
