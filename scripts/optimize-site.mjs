@@ -250,7 +250,15 @@ fs.writeFileSync(path.join(destDir, bridgeFile), bridgeSrc);
 // 桥里 import "./fnos-sdk.js" 是相对桥文件（站点根）解析，所以 SDK 固定放根目录、固定名（immutable 缓存由内容不变保证）
 fs.copyFileSync(path.join(nativeAppDir, "fnos-sdk.js"), path.join(destDir, "fnos-sdk.js"));
 fs.copyFileSync(path.join(nativeAppDir, "auth-callback.html"), path.join(destDir, "auth-callback.html"));
-console.log(`[optimize] wrote ${loaderFile}, ${earlyFile}, ${bridgeFile}, fnos-sdk.js, auth-callback.html`);
+// 启动页资产（浮世绘背景，immutable 由内容不变保证）
+const assetsDir = path.join(nativeAppDir, "assets");
+if (fs.existsSync(assetsDir)) {
+  fs.mkdirSync(path.join(destDir, "assets"), { recursive: true });
+  for (const f of fs.readdirSync(assetsDir)) {
+    fs.copyFileSync(path.join(assetsDir, f), path.join(destDir, "assets", f));
+  }
+}
+console.log(`[optimize] wrote ${loaderFile}, ${earlyFile}, ${bridgeFile}, fnos-sdk.js, auth-callback.html, assets/`);
 
 const html = `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -264,16 +272,28 @@ const html = `<!DOCTYPE html>
   <script type="module" src="./${loaderFile}"></script>
   <script type="module" src="./${bridgeFile}"></script>
   <style>
-    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #262626; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #1b2331; }
     #photocraft_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-    #photocraft_loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      padding: 0 20px; text-align: center; color: #d0d0d0; font: 14px system-ui, -apple-system, sans-serif; gap: 10px; }
+    /* ---- 启动页（PS 式）：全屏浮世绘背景 + 底部品牌区 + 极简进度条 ---- */
+    #photocraft_loading { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center;
+      padding: 0 20px 9vh; text-align: center; color: #e8e4da; font: 14px system-ui, -apple-system, sans-serif; gap: 10px;
+      background-image: linear-gradient(180deg, rgba(16,22,35,0.10) 0%, rgba(16,22,35,0.42) 58%, rgba(11,15,24,0.88) 100%),
+        url('./assets/splash.jpg');
+      background-size: cover; background-position: center 42%;
+      transition: opacity 480ms ease-out; }
+    #photocraft_loading.pc_done { opacity: 0; pointer-events: none; }
     #photocraft_loading p { margin: 0; max-width: 440px; line-height: 1.5; }
-    #photocraft_loading a { color: #66b2ff; text-decoration: none; }
+    #photocraft_loading a { color: #9cc6ff; text-decoration: none; }
     #photocraft_loading a:hover { text-decoration: underline; }
-    #pc_bar_wrap { width: min(320px, 78vw); height: 6px; border-radius: 999px; background: #3a3a3a; overflow: hidden; }
-    #pc_bar { width: 0%; height: 100%; background: linear-gradient(90deg, #4b9eff, #7ec2ff); transition: width 160ms ease-out; }
-    #pc_detail { font-size: 12px; color: #8c8c8c; min-height: 18px; }
+    #pc_brand { font-family: Georgia, 'Times New Roman', serif; font-size: 34px; letter-spacing: 0.04em;
+      color: #f2eee4; text-shadow: 0 1px 14px rgba(10,14,22,0.85); }
+    #pc_brand_sub { font-size: 12px; letter-spacing: 0.32em; text-transform: uppercase; color: rgba(232,228,218,0.66);
+      text-shadow: 0 1px 8px rgba(10,14,22,0.8); margin-top: -6px; }
+    #pc_bar_wrap { width: min(340px, 78vw); height: 4px; border-radius: 999px; background: rgba(232,228,218,0.16);
+      overflow: hidden; backdrop-filter: blur(2px); }
+    #pc_bar { width: 0%; height: 100%; border-radius: 999px;
+      background: linear-gradient(90deg, #d9b36c, #f0d9a8); transition: width 200ms ease-out; }
+    #pc_detail { font-size: 12px; color: rgba(232,228,218,0.62); min-height: 18px; text-shadow: 0 1px 6px rgba(10,14,22,0.8); }
     #photocraft_stopped { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
       padding: 0 16px; text-align: center; color: #e0e0e0; background: rgba(38, 38, 38, 0.92); font: 14px system-ui, sans-serif; pointer-events: auto; }
     #photocraft_stopped[hidden] { display: none; }
@@ -291,6 +311,9 @@ const html = `<!DOCTYPE html>
     <noscript>
       <p>PhotoCraft 需要启用 JavaScript，请允许后 <a href="">刷新重试</a>。</p>
     </noscript>
+    <div style="flex:1"></div>
+    <div id="pc_brand">PhotoCraft</div>
+    <div id="pc_brand_sub">NAS EDITION</div>
     <p id="pc_status">正在启动 PhotoCraft&hellip;</p>
     <div id="pc_bar_wrap"><div id="pc_bar"></div></div>
     <p id="pc_detail"></p>

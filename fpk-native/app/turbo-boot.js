@@ -1,15 +1,19 @@
-// PhotoCraft fnOS 极速加载器（v2：零 Content-Encoding 依赖，HTTP / HTTPS / 远程中继全兼容）
+// PhotoCraft fnOS 极速加载器（v3：zstd 分片 + PS 式启动页）
 // 针对 NAS 局域网 HTTP + 远程中继（fnos.net）高延迟/偶发断流场景优化：
 //   1. IndexedDB 持久化缓存已解压的 WebAssembly（按版本 hash 索引）：二次打开 0 网络流量、秒级进主界面
-//   2. 24 个 ~1.4 MiB 独立 gzip 分片（原样 octet-stream，无 Content-Encoding 头，彻底免疫 HTTP 不支持 br 与网关干扰）
-//   3. 6 路并发下载 + 每片独立流式解压（DecompressionStream("gzip")），下载完成瞬间解压也已就绪
-//   4. 单分片失败独立指数退避重试（最多 5 次），不再因偶发抖动重下全部 33 MiB
-//   5. 实时进度条 + 速率 + 分片计数
+//   2. 分片独立压缩（优先 zstd：37MB→18MB，远程加载减半；老包 gzip 兼容），原样 octet-stream，无 Content-Encoding 头
+//   3. 6 路并发下载 + 每片独立流式解压（DecompressionStream），下载完成瞬间解压也已就绪
+//   4. 单分片失败独立指数退避重试（最多 5 次），不再因偶发抖动重下全部数据
+//   5. 实时进度条 + 速率 + 分片计数；启动完成后启动页淡出（PS 式转场）
 
 const DB_NAME = "photocraft-fnos-cache";
 const STORE_NAME = "wasm";
 const CONCURRENCY = 6;
 const MAX_RETRIES = 5;
+const FMT_DECOMPRESS = {
+  zstd: () => new DecompressionStream("zstd"),
+  gzip: () => new DecompressionStream("gzip"),
+};
 
 const $status = () => document.querySelector("#pc_status");
 const $bar = () => document.querySelector("#pc_bar");
@@ -87,11 +91,13 @@ async function idbPutAndPrune(db, keepKey, value) {
   }
 }
 
-async function gunzipBytes(gzBuf, expectedRawSize) {
+async function decompBytes(gzBuf, expectedRawSize, format) {
   if (DecompressionStream === undefined) {
     throw new Error("当前浏览器不支持 DecompressionStream，请升级浏览器");
   }
-  const ds = new DecompressionStream("gzip");
+  const make = FMT_DECOMPRESS[format];
+  if (!make) throw new Error(`未知压缩格式 ${format}`);
+  const ds = make();
   const writer = ds.writable.getWriter();
   const writePromise = writer.write(gzBuf).then(() => writer.close());
 
@@ -117,6 +123,7 @@ async function gunzipBytes(gzBuf, expectedRawSize) {
 // ---- 单分片下载 + 校验字节数 + 解压 + 自动重试 ----
 async function fetchAndDecompressChunk(chunk, onDelta) {
   const url = `./app/chunks/${chunk.file}`;
+  const format = chunk.format || "gzip"; // 老包无 format 字段 = gzip，向前兼容
   let lastErr;
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     let reported = 0;
@@ -157,13 +164,16 @@ async function fetchAndDecompressChunk(chunk, onDelta) {
       if (offset !== chunk.netSize) {
         throw new Error(`传输中断 (${offset} / ${chunk.netSize})`);
       }
-      // 校验 gzip 魔数 1f 8b
-      if (gz[0] !== 0x1f || gz[1] !== 0x8b) {
-        throw new Error(`非 gzip 分片（魔数 ${gz[0].toString(16)} ${gz[1].toString(16)}）`);
+      // 校验魔数：zstd 28 b5 2f fd / gzip 1f 8b
+      const magic = format === "zstd" ? [0x28, 0xb5, 0x2f, 0xfd] : [0x1f, 0x8b];
+      for (let i = 0; i < magic.length; i++) {
+        if (gz[i] !== magic[i]) {
+          throw new Error(`非 ${format} 分片（魔数 ${gz.slice(0, 4).join(",")}）`);
+        }
       }
 
       // 立即在并发 worker 内完成该分片解压，与其它分片网络 I/O 重叠
-      return await gunzipBytes(gz, chunk.rawSize);
+      return await decompBytes(gz, chunk.rawSize, format);
     } catch (err) {
       lastErr = err;
       if (reported > 0) onDelta(-reported);
@@ -189,7 +199,7 @@ async function downloadAllChunks(manifest) {
     const speed = (loadedNet / 1048576 / elapsed).toFixed(2);
     setProgress(
       pct,
-      `正在加载 PhotoCraft（首次缓存，后续秒开）…`,
+      "正在准备画布…",
       `${mb} / ${totalMiB} MB · ${speed} MB/s · 分片 ${doneCount}/${manifest.chunks.length}`
     );
   };
@@ -243,6 +253,12 @@ async function main() {
     });
     const wasm = await appMod.default({ module_or_path: wasmResp });
     setProgress(100, "启动完成", "");
+    // PS 式转场：主界面已可接管，启动页淡出后移除
+    const splash = document.querySelector("#photocraft_loading");
+    if (splash) {
+      splash.classList.add("pc_done");
+      setTimeout(() => splash.remove(), 520);
+    }
     window.wasmBindings = appMod;
     window.__pcEngineReady = true; // e2e-fnos.py 等 appMod.default() 完成（wasm-bindgen 初始化成功即视为就绪）
     dispatchEvent(new CustomEvent("TrunkApplicationStarted", { detail: { wasm } }));
