@@ -2,6 +2,10 @@
 
 同源 iframe 内运行，选中后 postMessage 给父窗口：
     {"fnosPick": {"path": "/vol1/...", "cancel": false}}
+目录未授权时（/nas/list 403 needAuth）：显示「授权此目录」按钮，点击后向父窗口发
+    {"fnosAuth": {"path": "/vol1/..."}}
+由 fnos-bridge.js 调 fnOS authorizeUserFile 弹系统授权弹窗；授权成功后父窗口回
+    {"fnosAuthResult": {"ok": true}}，本页自动重列目录。
 
 open 模式：目录树 + 当前目录的文件列表（可打开格式高亮）。
 save 模式：目录树 + 文件名输入框（预填 suggested）。
@@ -59,6 +63,10 @@ _PAGE = """<!DOCTYPE html>
   button.ghost { background:none; border:1px solid var(--line); color:var(--fg); }
   button:disabled { opacity:.5; cursor:default; }
   #empty { color:var(--dim); padding:24px; text-align:center; }
+  #authrow { padding:10px 0 20px; text-align:center; display:none; border-top:1px solid var(--line); }
+  #authrow b { display:block; margin-bottom:8px; word-break:break-all; color:var(--fg); }
+  #authrow button { background:#2d6a3f; }
+  #authrow .hint { color:var(--dim); font-size:12px; margin-top:6px; }
 </style>
 </head>
 <body>
@@ -69,6 +77,12 @@ _PAGE = """<!DOCTYPE html>
   <div id="tree"><div class="node" style="--d:0" data-p="/vol1"><span class="tw">▸</span>vol1</div></div>
   <div id="files"><div id="empty">正在加载…</div></div>
 </main>
+<div id="authrow">
+  <div id="empty">此目录尚未授权给 PhotoCraft</div>
+  <b id="authdir"></b>
+  <button id="authbtn">授权此目录</button>
+  <div class="hint">将弹出系统授权确认，允许后自动刷新列表</div>
+</div>
 <footer>
   __FOOTER__
   <button class="ghost" id="cancel">取消</button>
@@ -98,7 +112,14 @@ async function listDir(dir) {
   // 用 location.pathname 算出应用前缀，拼 /nas/list。
   const APP_PREFIX = location.pathname.replace(/\\/nas\\/pick$/, "");
   const r = await fetch(APP_PREFIX + "/nas/list?dir=" + encodeURIComponent(dir));
-  if (!r.ok) throw new Error("HTTP " + r.status);
+  if (!r.ok) {
+    let j = {};
+    try { j = await r.json(); } catch { /* 非 JSON 错误体 */ }
+    const err = new Error(j.message || ("HTTP " + r.status));
+    err.needAuth = !!j.needAuth;
+    err.status = r.status;
+    throw err;
+  }
   return r.json();
 }
 
@@ -106,11 +127,22 @@ async function showDir(dir) {
   state.dir = dir; state.file = null;
   $("cur").textContent = dir;
   $("ok").disabled = true;
+  $("authrow").style.display = "none";
   const box = $("files");
   box.innerHTML = '<div id="empty">正在加载…</div>';
   let entries;
   try { entries = (await listDir(dir)).entries; }
-  catch (e) { box.innerHTML = '<div id="empty">读取失败：' + e.message + "</div>"; return; }
+  catch (e) {
+    // 403 needAuth = fnOS 用户授权缺失：给出「授权此目录」入口，授权成功后自动重列
+    if (e.needAuth && dir.startsWith("/vol1/")) {
+      box.innerHTML = '<div id="empty">此目录尚未授权给 PhotoCraft</div>';
+      $("authdir").textContent = dir;
+      $("authrow").style.display = "block";
+    } else {
+      box.innerHTML = '<div id="empty">读取失败：' + e.message + "</div>";
+    }
+    return;
+  }
   box.innerHTML = "";
   const dirs = entries.filter((x) => x.dir).sort((a, b) => a.name.localeCompare(b.name));
   const files = entries.filter((x) => !x.dir && openable(x.name)).sort((a, b) => a.name.localeCompare(b.name));
@@ -176,6 +208,31 @@ $("tree").addEventListener("click", async (ev) => {
 });
 
 $("cancel").onclick = () => post(null, true);
+
+// ---- 目录授权流程：403 needAuth 时向父窗口请求 authorizeUserFile，授权成功后重列 ----
+let authPending = null;   // 授权中的目录路径
+function requestAuth(dir) {
+  authPending = dir;
+  $("authbtn").disabled = true;
+  $("authbtn").textContent = "等待授权…";
+  parent.postMessage(JSON.stringify({ fnosAuth: { path: dir } }), "*");
+}
+window.addEventListener("message", (event) => {
+  if (event.source !== parent) return;
+  let msg = null;
+  try { msg = JSON.parse(event.data); } catch { return; }
+  if (!msg || !msg.fnosAuthResult) return;
+  if (authPending && msg.fnosAuthResult.ok) {
+    authPending = null;
+    $("authbtn").disabled = false;
+    $("authbtn").textContent = "授权此目录";
+    showDir(state.dir || "__START__");   // 授权成功，重列目录
+  } else {
+    $("authbtn").disabled = false;
+    $("authbtn").textContent = "授权此目录";
+  }
+});
+$("authbtn").onclick = () => requestAuth(state.dir || "__START__");
 $("ok").onclick = () => {
   if (MODE === "save") {
     const nm = $("name").value.trim();

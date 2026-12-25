@@ -41,6 +41,9 @@ const I18N = {
     wsErr: "NAS 文件服务不可用，请确认应用已通过应用中心安装并启动。",
     tooLarge: (mb, lim) => `文件过大（${mb} MB），超过上限 ${lim} MB`,
     authTimeout: "授权等待超时，请重试。",
+    authPrompt: (d) => `目录尚未授权，请在弹窗中确认授权「${d}」`,
+    authOk: "授权成功，已可访问该目录",
+    authFail: "未完成授权，无法访问该目录",
   },
   en: {
     dirTitle: "Choose save folder", dirOk: "Save here",
@@ -55,6 +58,9 @@ const I18N = {
     wsErr: "NAS file service unavailable. Make sure the app was installed from App Center and is running.",
     tooLarge: (mb, lim) => `File too large (${mb} MB), limit is ${lim} MB`,
     authTimeout: "Authorization timed out, please retry.",
+    authPrompt: (d) => `Folder not authorized yet. Please approve "${d}" in the popup`,
+    authOk: "Authorized. The folder is now accessible",
+    authFail: "Authorization not completed; folder remains inaccessible",
   },
 };
 const t = () => I18N[state.hostLang.toLowerCase().startsWith("zh") ? "zh" : "en"];
@@ -260,16 +266,59 @@ window.addEventListener("message", (event) => {
   else pending.resolve([]);
 });
 
+// ---- pick 页授权接力：nas/pick iframe 遇 403 needAuth 时请求 authorizeUserFile ----
+// 目录授权是 fnOS 用户授权模型的核心：用户在系统弹窗里点「允许」后，目录即授权给应用，
+// OS ACL 放行，/nas/list 就能列了。结果回传 {fnosAuthResult:{ok}} 给 iframe 自动重列。
+async function authorizeDir(path) {
+  try {
+    await sdk.ready();
+    const res = await sdk.authorizeUserFile(path);   // fnOS 系统授权弹窗（用户确认）
+    return !!(res && res.code === 0 && res.data && res.data.length);
+  } catch (e) {
+    console.error("photocraft-fnos: authorizeUserFile failed", e);
+    return false;
+  }
+}
+window.addEventListener("message", (event) => {
+  if (event.source !== window || event.origin !== window.location.origin) return;
+  let msg = null;
+  try { msg = JSON.parse(event.data); } catch { return; }
+  if (!msg || !msg.fnosAuth) return;
+  const dir = msg.fnosAuth.path || "";
+  if (!dir.startsWith("/vol1/")) {
+    event.source.postMessage(JSON.stringify({ fnosAuthResult: { ok: false } }), "*");
+    return;
+  }
+  authorizeDir(dir).then((ok) => {
+    event.source.postMessage(JSON.stringify({ fnosAuthResult: { ok } }), "*");
+    if (ok) toast(t().authOk, "ok", 4000);
+    else toast(t().authFail, "warn", 6000);
+  });
+});
+
 // 打开流程：openNasPath 是唯一入口（右键 ?path= 与原版 File›Open 的拾取器都落到这里）。
+// needAuth（403 acl_denied）时自动请求授权：fnOS 系统弹窗确认后重试一次。
 async function openNasPath(path) {
   const L = t();
   const name = path.split("/").pop();
   state.inflight++;
   toast(L.loading(name), "info", 60000);
+  const tryFetch = () => fetchNasFile(path, (got, total) => {
+    toast(`${L.loading(name)} ${((got / total) * 100).toFixed(0)}%`, "info", 60000);
+  });
   try {
-    const { blob, meta } = await fetchNasFile(path, (got, total) => {
-      toast(`${L.loading(name)} ${((got / total) * 100).toFixed(0)}%`, "info", 60000);
-    });
+    let fetched;
+    try {
+      fetched = await tryFetch();
+    } catch (e) {
+      if (!e.needAuth || !path.startsWith("/vol1/")) throw e;
+      // 未授权：提示 + authorizeUserFile 弹窗 + 重试一次
+      toast(L.authPrompt(path), "warn", 8000);
+      const ok = await authorizeDir(path);
+      if (!ok) throw e;
+      fetched = await tryFetch();
+    }
+    const { blob, meta } = fetched;
     const file = new File([blob], meta.name, { type: blob.type || "application/octet-stream" });
     beacon("file_fetched", { name: meta.name, size: meta.size, writable: meta.writable });
     injectFileIntoEngine(file);
@@ -279,7 +328,7 @@ async function openNasPath(path) {
     console.error("photocraft-fnos: open failed", e);
     beacon("open_failed", { code: e.code || null, status: e.status || null, needAuth: !!e.needAuth, msg: e.message || String(e) });
     if (e.code === "file_too_large") toast(L.tooLarge(Math.round((e.size || 0) / 1048576), Math.round((e.limit || 0) / 1048576)), "error", 8000);
-    else toast(e.needAuth ? L.denied : (e.message || String(e)), "error", 8000);
+    else toast(e.needAuth ? L.authFail : (e.message || String(e)), "error", 8000);
   } finally {
     state.inflight--;
   }
@@ -305,6 +354,15 @@ async function saveBlobToNas(blob, suggestedName) {
   let target = `${targetDir}/${suggestedName}`;
   let resp = await post(target);
   let j = await resp.json().catch(() => ({}));
+  // 写目标未授权（403 needAuth）：authorizeUserFile 弹窗 + 重试一次（只重试首个 target，
+  // 改名循环内不再授权，避免连环弹窗）
+  if (!resp.ok && j.needAuth && targetDir.startsWith("/vol1/")) {
+    toast(L.authPrompt(targetDir), "warn", 8000);
+    if (await authorizeDir(targetDir)) {
+      resp = await post(target);
+      j = await resp.json().catch(() => ({}));
+    }
+  }
   if (resp.status === 409) {
     // 同名冲突：自动改名 name-1.ext, name-2.ext …（绝不覆盖用户已有文件）
     const dot = suggestedName.lastIndexOf(".");

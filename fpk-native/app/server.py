@@ -426,6 +426,17 @@ class Handler(SimpleHTTPRequestHandler):
         except FileNotFoundError:
             self._send_json(404, {"error": "not_found"})
             return
+        except PermissionError:
+            # fnOS 应用授权模型：授权边界内但 OS 层被拒（目录 ACL other::--x）＝用户尚未把
+            # 该目录授权给应用。回 403 needAuth 让前端走 authorizeUserFile 授权后重试
+            #（502 会误导成服务端故障）。授权由前端 SDK 完成，服务端无需额外动作。
+            self._send_json(403, {
+                "error": "acl_denied",
+                "needAuth": True,
+                "path": real,
+                "message": "该目录尚未授权给 PhotoCraft，请在前端完成授权后重试",
+            })
+            return
         except OSError as exc:
             self._send_json(502, {"error": "io_error", "message": str(exc)})
             return

@@ -9,6 +9,8 @@ rm -f "$SOCK" "$LOG"
 mkdir -p /tmp/pcwww/app/chunks && echo '<html>x</html>' > /tmp/pcwww/index.html && echo 'js' > /tmp/pcwww/a.js && printf 'w' > /tmp/pcwww/app/x.part-aa && printf '\x1f\x8b\x08\x00' > /tmp/pcwww/app/chunks/pc-0123456789abcdef-00.part && echo '{}' > /tmp/pcwww/app/chunks.json
 # NAS 端点测试夹具（网关身份头在无 socket 模式下注入 admin——server.py 的 _get_gateway_user 直连 socket 时无头则 uid=None）
 mkdir -p /tmp/nas-fixture/Photos && printf 'hello nas' > /tmp/nas-fixture/Photos/a.png && printf 'BBBB' > /tmp/nas-fixture/Photos/b.psd
+# 未授权目录（OS 层 000 权限）：验证 _nas_list 的 EACCES→403 needAuth 语义（0.29.2）
+mkdir -p /tmp/nas-fixture/Locked && printf 'secret' > /tmp/nas-fixture/Locked/x.png && chmod 000 /tmp/nas-fixture/Locked
 # NAS 文件代理夹具：高压缩比文件（走 gzip）+ 随机文件（回退原字节）+ >2 片的大文件
 mkdir -p /tmp/pcnas && head -c 300000 /dev/zero > /tmp/pcnas/zero.bin && head -c 200000 /dev/urandom > /tmp/pcnas/rand.bin && head -c 1500000 /dev/urandom > /tmp/pcnas/big.bin
 SOCKET_PATH=$SOCK WWW_DIR=/tmp/pcwww PC_TEST_ACL_ROOTS=/tmp/pcnas:/tmp/nas-fixture python3 fpk-native/app/server.py 2>"$LOG" &
@@ -73,6 +75,7 @@ cases += [
     ("read Range","GET /app/photocraft/nas/read?path=/tmp/nas-fixture/Photos/a.png HTTP/1.1\r\nRange: bytes=0-3\r\n"+G+H,"206","bytes 0-3/9"),
     ("read 404","GET /app/photocraft/nas/read?path=/tmp/nas-fixture/Photos/none.png HTTP/1.1\r\n"+G+H,"404",None),
     ("list 目录","GET /app/photocraft/nas/list?dir=/tmp/nas-fixture/Photos HTTP/1.1\r\n"+G+H,"200","a.png"),
+    ("list 未授权目录→403 needAuth","GET /app/photocraft/nas/list?dir=/tmp/nas-fixture/Locked HTTP/1.1\r\n"+G+H,"403","needAuth"),
     ("pick 页","GET /app/photocraft/nas/pick?mode=open HTTP/1.1\r\n"+G+H,"200","fnosPick"),
 ]
 ok=0
