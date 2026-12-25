@@ -117,37 +117,102 @@ async fn fetch_range(url: &str, range: Option<String>, body: Option<Vec<u8>>) ->
 /// Chunk size for NAS reads: LAN-fast, yet each round-trip stays bounded.
 const READ_CHUNK: usize = 8 * 1024 * 1024;
 
-/// GET bytes from the NAS (`nas/read`), chunked with HTTP Range, asynchronously.
-/// Servers without Range support answer 200 with the whole body, which also works.
+/// Parallel range requests in flight during a chunked read. The fnOS gateway throttles a
+/// single HTTP stream hard (observed ~200 KB/s through the reverse proxy), so throughput
+/// comes from concurrency — the same lesson as the wasm chunk loader in turbo-boot.js.
+const READ_CONC: usize = 6;
+
+/// GET bytes from the NAS (`nas/read`), as parallel 8 MiB ranges with retries.
+/// Server answers each slice with `Content-Range: bytes a-b/total`; slices reassemble in
+/// order. Falls back to the single 200 body when the server ignores Range.
 pub async fn nas_read_async(path: &str) -> Result<Vec<u8>, String> {
     if !path.starts_with('/') {
         return Err(format!("not an absolute NAS path: {path:?}"));
     }
     let base = format!("nas/read?path={}", enc_component(path));
-    let (mut out, mut total, mut from) = (Vec::new(), None, 0usize);
-    loop {
-        let range = total.map(|t| format!("bytes={from}-{}", (from + READ_CHUNK).min(t) - 1));
-        let (status, bytes, content_range) = fetch_range(&base, range, None).await?;
-        if !(200..300).contains(&status) {
-            return Err(format!("HTTP {status} on {base}"));
-        }
-        if total.is_none() {
-            match content_range {
-                // 206 Partial Content: `bytes from-end/total`
-                Some(cr) => {
-                    let total_str = cr.rsplit('/').next().unwrap_or("0");
-                    total = total_str.parse::<usize>().ok();
-                }
-                None => return Ok(bytes), // 200: server ignored Range and sent everything
-            }
-        }
-        out.extend_from_slice(&bytes);
-        match total {
-            Some(t) if out.len() >= t => return Ok(out),
-            None => return Ok(out),
-            _ => from += bytes.len(),
-        }
+
+    // Probe total size with a 1-byte range (also verifies Range support).
+    let (pstatus, pbytes, prange) = fetch_range(&base, Some("bytes=0-0".to_string()), None).await?;
+    if !(200..300).contains(&pstatus) {
+        return Err(format!("HTTP {pstatus} on {base}"));
     }
+    let total = prange
+        .as_ref()
+        .and_then(|cr| cr.rsplit('/').next())
+        .and_then(|t| t.parse::<usize>().ok());
+    let Some(total) = total else {
+        return Ok(pbytes); // 200: server ignored Range and sent everything
+    };
+    let _ = pbytes; // probe was 1 byte; slice 0 is re-fetched in full below
+
+    // Pull remaining slices with a bounded worker pool (single-threaded wasm: the `next`
+    // counter and `failed` flag are plain Cell-style coordination between spawn_local
+    // tasks, which all run on the main thread and can only interleave at await points).
+    let n = total.div_ceil(READ_CHUNK);
+    let slices: std::rc::Rc<std::cell::RefCell<Vec<Option<Vec<u8>>>>> =
+        std::rc::Rc::new((0..n).map(|_| None).collect::<Vec<_>>().into());
+    let next = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let failed = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+
+    for _ in 0..READ_CONC.min(n) {
+        let base = base.clone();
+        let slices = slices.clone();
+        let next = next.clone();
+        let failed = failed.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            loop {
+                if failed.borrow().is_some() {
+                    return;
+                }
+                let i = next.get();
+                if i >= n {
+                    return;
+                }
+                next.set(i + 1);
+                let from = i * READ_CHUNK;
+                let to = ((i + 1) * READ_CHUNK).min(total) - 1;
+                let range = format!("bytes={from}-{to}");
+                let mut err: Option<String> = None;
+                for attempt in 0..4u32 {
+                    match fetch_range(&base, Some(range.clone()), None).await {
+                        Ok((s, bytes, _)) if (200..300).contains(&s) && bytes.len() == to - from + 1 => {
+                            slices.borrow_mut()[i] = Some(bytes);
+                            err = None;
+                            break;
+                        }
+                        Ok((s, _, _)) => err = Some(format!("HTTP {s} slice {i}")),
+                        Err(e) => err = Some(e),
+                    }
+                    sleep_ms(300u64 << attempt).await; // 300ms, 600ms, 1200ms, then give up
+                }
+                if let Some(e) = err {
+                    *failed.borrow_mut() = Some(e);
+                }
+            }
+        });
+    }
+
+    // spawn_local tasks interleave on the main thread; wait until done or failed.
+    while slices.borrow().iter().any(|s| s.is_none()) && failed.borrow().is_none() {
+        sleep_ms(10).await;
+    }
+    if let Some(e) = failed.borrow().as_ref() {
+        return Err(e.clone());
+    }
+    let mut out = Vec::with_capacity(total);
+    for s in slices.borrow().iter().flatten() {
+        out.extend_from_slice(s);
+    }
+    Ok(out)
+}
+
+async fn sleep_ms(ms: u64) {
+    let p = js_sys::Promise::new(&mut |resolve, _| {
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms as i32);
+        }
+    });
+    let _ = JsFuture::from(p).await;
 }
 
 /// POST bytes to the NAS (`nas/write`), replacing the file, in `READ_CHUNK` blocks the
