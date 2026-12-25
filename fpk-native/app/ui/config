@@ -42,39 +42,6 @@
         "ico"
       ],
       "noDisplay": true
-    },
-    "photocraft.studio": {
-      "title": "用 PhotoCraft Studio 编辑（NAS 引擎）",
-      "icon": "images/icon_{0}.png",
-      "type": "iframe",
-      "protocol": "",
-      "gatewayPrefix": "/app/photocraft",
-      "gatewaySocket": "app.sock",
-      "url": "/app/photocraft/studio/",
-      "allUsers": true,
-      "fileTypes": [
-        "jpg",
-        "jpeg",
-        "png",
-        "webp",
-        "gif",
-        "bmp",
-        "tif",
-        "tiff",
-        "heic",
-        "heif",
-        "avif",
-        "jxl",
-        "psd",
-        "xcf",
-        "tga",
-        "dds",
-        "exr",
-        "hdr",
-        "fits",
-        "ico"
-      ],
-      "noDisplay": true
     }
   }
 }
