@@ -36,7 +36,8 @@ cd "$SRC"
 
 # 1. 应用 patches（幂等：已应用则跳过）
 for p in "$ROOT"/patches/apps/photocraft-web/*.patch "$ROOT"/patches/apps/photocraft-web/src/*.patch \
-         "$ROOT"/patches/crates/ui-egui/src/*.patch "$ROOT"/patches/crates/ui-egui/src/app/*.patch; do
+         "$ROOT"/patches/crates/ui-egui/src/*.patch "$ROOT"/patches/crates/ui-egui/src/app/*.patch \
+         "$ROOT"/patches/crates/ui-egui/src/canvas/*.patch; do
   [ -f "$p" ] || continue
   rel="${p#$ROOT/patches/}"; rel="${rel%.patch}"
   if git apply --check "$ROOT/patches/$rel.patch" 2>/dev/null; then

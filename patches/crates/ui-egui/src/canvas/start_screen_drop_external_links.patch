@@ -1,0 +1,46 @@
+From: photocraft-fnos packaging
+Subject: [patch] start screen: drop external links (Learn/Website/Discord/GitHub)
+
+The fnOS package keeps upstream's 100% look but removes the four outbound
+links: Learn (getartcraft.com/tutorials), Website, Discord, GitHub — the only
+external-network entries in the UI, useless behind a NAS gateway. links()
+keeps Home (the rail needs a selected entry); footer_links() returns [],
+which ui-shell renders as no section, so the layout is untouched.
+
+Upgrades: re-check links()/footer_links() signatures in
+crates/ui-egui/src/canvas/start_screen.rs.
+
+--- a/crates/ui-egui/src/canvas/start_screen.rs
++++ b/crates/ui-egui/src/canvas/start_screen.rs
+@@ -81,23 +81,17 @@
+     let _ = (app, path);
+ }
+ 
+-/// The navigation of the Home rail: Home (the page shown, so selected), which leaves Home for the open documents, then
+-/// Learn.
+-fn links() -> [StartLink; 2] {
+-    [
+-        StartLink::command(tl!("Home"), Some(IconId::new("home")), "window.home").selected(true),
+-        StartLink::url(tl!("Learn"), Some(IconId::new("sparkles")), crate::links::TUTORIALS),
+-    ]
++/// The navigation of the Home rail. fnOS packaging: only Home — the Learn link is an
++/// external tutorials URL (getartcraft.com) that is useless behind a NAS gateway.
++fn links() -> [StartLink; 1] {
++    [StartLink::command(tl!("Home"), Some(IconId::new("home")), "window.home").selected(true)]
+ }
+ 
+ /// The community pages, at the bottom of the Home rail.
+-fn footer_links() -> [StartLink; 3] {
+-    [
+-        StartLink::url(tl!("Website"), Some(IconId::new("link")), crate::links::APP_PAGE),
+-        // A speech bubble and a chain link, as the rail showed before the framework move (#15449).
+-        StartLink::url(tl!("Discord"), Some(IconId::new("note")), crate::links::DISCORD),
+-        StartLink::url(tl!("GitHub"), Some(IconId::new("link_layers")), crate::links::GITHUB),
+-    ]
++/// fnOS packaging: the community links (Website/Discord/GitHub) are outbound URLs; an
++/// empty slice makes ui-shell skip the footer section entirely.
++fn footer_links() -> [StartLink; 0] {
++    []
+ }
+ 
+ /// Shows Home over the open documents, or leaves it for them: the rule of the options bar's Home button, the Home
