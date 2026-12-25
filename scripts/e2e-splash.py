@@ -29,13 +29,17 @@ async def main():
         page.on("pageerror", lambda e: errors.append(str(e)))
 
         await page.goto(f"{BASE}/app/photocraft/?open={PSD}", wait_until="commit")
-        await page.wait_for_timeout(1500)          # 加载中段
+        await page.wait_for_timeout(250)          # 加载极早期：分片传输中，进度条应已可见
         await page.screenshot(path=SHOT1)
         mid = await page.evaluate("""() => {
             const s = document.querySelector('#photocraft_loading');
-            return s ? {op: getComputedStyle(s).opacity, brand: !!document.querySelector('#pc_brand'),
-                        bar: document.querySelector('#pc_bar')?.style.width, detail: document.querySelector('#pc_detail')?.textContent}
-                     : {gone: true};
+            if (!s) return {gone: true};
+            const bg = getComputedStyle(s).backgroundImage;
+            return {op: getComputedStyle(s).opacity,
+                    bgLoaded: bg.includes('splash.jpg'),
+                    brand: document.querySelector('#pc_brand')?.textContent,
+                    bar: document.querySelector('#pc_bar')?.style.width,
+                    detail: document.querySelector('#pc_detail')?.textContent};
         }""")
         # 等引擎就绪标志（turbo-boot 置位），最多 180s（远程中继可能慢）
         try:

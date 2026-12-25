@@ -1,5 +1,5 @@
 appname=photocraft
-version=0.29.0
+version=0.29.1
 upstream_version=0.24.6
 display_name=PhotoCraft
 desc=<b>PhotoCraft</b>——运行在你自己 NAS 上的专业级网页图像编辑器，照片不出内网。<br>· <b>100% 原版界面 + NAS 直读（新）</b>：完整原版 PhotoCraft 编辑器直接打开/保存 NAS 文件——文件管理器右键直达、Ctrl+S 写回原路径、File›Open 连接 NAS 文件树<br>· 专业级图层编辑：图层、蒙版、调整层、混合模式、滤镜一应俱全<br>· 非破坏式编辑：随时回退任意一步，原始文件永不被覆盖<br>· 全本地运算：无云端、无遥测，隐私零泄露<br>· 打开即用：无需安装客户端，手机、平板、电脑浏览器均可访问<br>· 支持常见格式：JPG / PNG / WebP / TIFF / HEIF / PSD / XCF / ORA / RAW 等<br><br>上游作品 © storytold/photocraft（MIT / Apache-2.0 双许可），保留一切权利；本包仅为飞牛 fnOS 适配打包。
