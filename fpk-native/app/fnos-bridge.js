@@ -12,10 +12,6 @@
 import { TrimApp } from "./fnos-sdk.js";
 
 const API = "api/nas";
-const IMAGE_ACCEPT = [
-  ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff",
-  ".heic", ".heif", ".avif", ".jxl", ".psd", ".xcf", ".tga", ".dds", ".exr", ".hdr", ".fits", ".ico",
-];
 const SIDEBAR = ["myFiles", "otherShare", "favorites", "external"];
 const AUTH_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -33,11 +29,8 @@ const state = {
 const $ = (sel) => document.querySelector(sel);
 const I18N = {
   zh: {
-    openBtn: "打开 NAS 文件", saveBtn: "另存到 NAS",
-    pickTitle: "选择要打开的图片", pickOk: "打开",
     dirTitle: "选择保存目录", dirOk: "保存到这里",
     noHost: "当前不在飞牛桌面环境内，无法使用 NAS 文件功能。请从 fnOS 桌面打开 PhotoCraft。",
-    canceled: "已取消",
     loading: (n) => `正在读取 ${n} …`,
     loaded: (n, s) => `已打开 ${n}（${s}）`,
     denied: "没有读取权限，请重新选择文件并允许授权。",
@@ -46,17 +39,12 @@ const I18N = {
     noDirPerm: "目标目录没有写入权限，请重新选择目录并允许授权。",
     exists: (n) => `${n} 已存在，已自动改名为新文件保存。`,
     wsErr: "NAS 文件服务不可用，请确认应用已通过应用中心安装并启动。",
-    saveHint: "在 PhotoCraft 内执行「导出 / 保存」即可自动写回 NAS。",
-    notYet: "PhotoCraft 引擎尚未就绪，请稍候再试。",
     tooLarge: (mb, lim) => `文件过大（${mb} MB），超过上限 ${lim} MB`,
     authTimeout: "授权等待超时，请重试。",
   },
   en: {
-    openBtn: "Open from NAS", saveBtn: "Save to NAS",
-    pickTitle: "Choose an image to open", pickOk: "Open",
     dirTitle: "Choose save folder", dirOk: "Save here",
     noHost: "Not running inside the fnOS desktop. Open PhotoCraft from the fnOS launcher to use NAS files.",
-    canceled: "Canceled",
     loading: (n) => `Loading ${n} …`,
     loaded: (n, s) => `Opened ${n} (${s})`,
     denied: "No read permission. Pick the file again and approve access.",
@@ -65,8 +53,6 @@ const I18N = {
     noDirPerm: "No write permission for the target folder. Pick it again and approve access.",
     exists: (n) => `${n} already exists; saved under a new name.`,
     wsErr: "NAS file service unavailable. Make sure the app was installed from App Center and is running.",
-    saveHint: "Use Export / Save inside PhotoCraft; the file is written back to the NAS automatically.",
-    notYet: "PhotoCraft engine is not ready yet, please retry shortly.",
     tooLarge: (mb, lim) => `File too large (${mb} MB), limit is ${lim} MB`,
     authTimeout: "Authorization timed out, please retry.",
   },
@@ -274,15 +260,7 @@ window.addEventListener("message", (event) => {
   else pending.resolve([]);
 });
 
-// ---- 打开流程 ----
-async function openFromNas() {
-  const L = t();
-  if (!state.ready) { toast(L.notYet, "warn"); return; }
-  const paths = await pickPaths({ directory: false, accept: IMAGE_ACCEPT, title: L.pickTitle, okText: L.pickOk });
-  if (!paths.length) { toast(L.canceled, "warn"); return; }
-  await openNasPath(paths[0]);
-}
-
+// 打开流程：openNasPath 是唯一入口（右键 ?path= 与原版 File›Open 的拾取器都落到这里）。
 async function openNasPath(path) {
   const L = t();
   const name = path.split("/").pop();
@@ -400,44 +378,9 @@ HTMLAnchorElement.prototype.click = function () {
   return _anchorClick.call(this);
 };
 
-// ---- 工具栏按钮（右上角悬浮，不遮上游 UI） ----
-function mountToolbar(backend) {
-  const existing = $("#pc_fnos_bar");
-  if (existing) {  // 第二次调用：仅刷新可用态（先挂载、后探测，避免 await 阻塞）
-    existing.classList.toggle("disabled", !backend.available);
-    existing.title = backend.available ? "" : t().wsErr;
-    return;
-  }
-  const L = t();
-  const bar = document.createElement("div");
-  bar.id = "pc_fnos_bar";
-  for (const [act, icon, label] of [["open", "📂", L.openBtn], ["save", "💾", L.saveBtn]]) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.dataset.act = act;
-    btn.title = label;
-    const ic = document.createElement("span");
-    ic.className = "ic";
-    ic.textContent = icon;
-    const lb = document.createElement("span");
-    lb.className = "lb";
-    lb.textContent = label;
-    btn.append(ic, lb);
-    bar.append(btn);
-  }
-  if (!backend.available) {
-    bar.classList.add("disabled");
-    bar.title = L.wsErr;
-  }
-  bar.addEventListener("click", (ev) => {
-    const btn = ev.target.closest("button[data-act]");
-    if (!btn) return;
-    if (bar.classList.contains("disabled")) { toast(L.wsErr, "error", 7000); return; }
-    if (btn.dataset.act === "open") openFromNas();
-    if (btn.dataset.act === "save") toast(L.saveHint, "info", 6000);
-  });
-  document.body.append(bar);
-}
+// 工具栏悬浮按钮已移除（0.28.9）：原版 UI 的 File›Open/Save 已通过 patched wasm 直连 NAS
+// 拾取器（web.rs FileDialogRequest → fnos::pick），悬浮按钮属早期自研桥时代的冗余入口，
+// 且破坏「100% 原版界面」目标。toast 与下载拦截仍保留。
 
 // ---- 右键关联入口：?path=/vol1/...（fnOS 文件管理器「打开方式」追加） ----
 function consumePathParam() {
@@ -519,7 +462,6 @@ if (window.wasmBindings) {
 }
 
 async function boot() {
-  mountToolbar({ available: true });  // 先挂载，探测回来再刷新可用态
   try {
     const cfg = await sdk.getPlatformConfig();
     if (cfg?.language) state.hostLang = cfg.language;
@@ -530,20 +472,10 @@ async function boot() {
 
   state.backend = await probeBackend();
   beacon("backend_probe", state.backend);
-  mountToolbar(state.backend);
 }
 
 const css = document.createElement("style");
 css.textContent = `
-  #pc_fnos_bar { position: absolute; top: 10px; right: 12px; z-index: 2147483000; display: flex; gap: 6px;
-    font: 12px system-ui, -apple-system, "Segoe UI", sans-serif; user-select: none; }
-  #pc_fnos_bar button { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px;
-    border: 1px solid rgba(255,255,255,.14); background: rgba(38,38,38,.82); color: #e6e6e6; cursor: pointer;
-    backdrop-filter: blur(6px); transition: background .15s, border-color .15s; }
-  #pc_fnos_bar button:hover { background: rgba(64,64,64,.95); border-color: rgba(255,255,255,.3); }
-  #pc_fnos_bar.disabled button { opacity: .5; cursor: not-allowed; }
-  #pc_fnos_bar .lb { white-space: nowrap; }
-  @media (max-width: 640px) { #pc_fnos_bar .lb { display: none; } #pc_fnos_bar button { padding: 6px 8px; } }
   #pc_fnos_toast { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(12px); z-index: 2147483001;
     max-width: min(560px, 86vw); padding: 10px 14px; border-radius: 10px; font: 13px system-ui, -apple-system, "Segoe UI", sans-serif;
     color: #f0f0f0; background: rgba(30,30,30,.94); border: 1px solid rgba(255,255,255,.14); box-shadow: 0 6px 24px rgba(0,0,0,.4);
