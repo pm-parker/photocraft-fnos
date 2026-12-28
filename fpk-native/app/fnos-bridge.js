@@ -44,6 +44,9 @@ const I18N = {
     authPrompt: (d) => `目录尚未授权，请在弹窗中确认授权「${d}」`,
     authOk: "授权成功，已可访问该目录",
     authFail: "未完成授权，无法访问该目录",
+    authWait: "等待授权确认…",
+    parsing: "正在解析文档…",
+    opening: "正在打开",
   },
   en: {
     dirTitle: "Choose save folder", dirOk: "Save here",
@@ -61,6 +64,9 @@ const I18N = {
     authPrompt: (d) => `Folder not authorized yet. Please approve "${d}" in the popup`,
     authOk: "Authorized. The folder is now accessible",
     authFail: "Authorization not completed; folder remains inaccessible",
+    authWait: "Waiting for authorization…",
+    parsing: "Parsing document…",
+    opening: "Opening",
   },
 };
 const t = () => I18N[state.hostLang.toLowerCase().startsWith("zh") ? "zh" : "en"];
@@ -86,6 +92,61 @@ function toast(msg, kind = "info", ms = 4200) {
   toastEl.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove("show"), ms);
+}
+
+// ---- 文件打开加载弹窗（PS 启动画面式） ----
+// 浮在已有窗口之上：16:9 卡片复用启动页 splash.jpg + 品牌字 + 金色进度条。
+// 阶段：传输（真实百分比+速度）→ 授权等待 → 解析（indeterminate 扫动）→ 淡出。
+let openOverlay = null;
+function openOverlaySet(statusText, detail, pct) {
+  if (!openOverlay) {
+    openOverlay = document.createElement("div");
+    openOverlay.id = "pc_open_overlay";
+    const card = document.createElement("div");
+    card.id = "pc_open_card";
+    card.setAttribute("role", "status");
+    card.setAttribute("aria-live", "polite");
+    const brand = document.createElement("div");
+    brand.id = "pc_open_brand";
+    brand.textContent = "PhotoCraft";
+    const sub = document.createElement("div");
+    sub.id = "pc_open_sub";
+    sub.textContent = "NAS EDITION";
+    const status = document.createElement("div");
+    status.id = "pc_open_status";
+    const wrap = document.createElement("div");
+    wrap.id = "pc_open_bar_wrap";
+    const bar = document.createElement("div");
+    bar.id = "pc_open_bar";
+    wrap.append(bar);
+    const detail = document.createElement("div");
+    detail.id = "pc_open_detail";
+    card.append(brand, sub, status, wrap, detail);
+    openOverlay.append(card);
+    document.body.append(openOverlay);
+  }
+  const card = openOverlay.firstElementChild;
+  card.querySelector("#pc_open_status").textContent = statusText || "";
+  card.querySelector("#pc_open_detail").textContent = detail || "";
+  const bar = card.querySelector("#pc_open_bar");
+  if (pct === null) {
+    card.classList.add("indeterminate");   // 解析阶段：进度未知，扫动
+  } else {
+    card.classList.remove("indeterminate");
+    bar.style.width = `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`;
+  }
+}
+function openOverlayShow(statusText, detail, pct) {
+  openOverlaySet(statusText, detail, pct);
+  // 双 rAF 确保 transition 生效（首次插入立即加 class 会被吞掉）
+  requestAnimationFrame(() => requestAnimationFrame(() => openOverlay && openOverlay.classList.add("on")));
+}
+function openOverlayDone() {
+  if (!openOverlay) return;
+  const el = openOverlay;
+  openOverlay = null;
+  el.classList.remove("on");
+  setTimeout(() => el.remove(), 320);
 }
 
 // ---- 服务端状态探测 ----
@@ -298,13 +359,21 @@ window.addEventListener("message", (event) => {
 
 // 打开流程：openNasPath 是唯一入口（右键 ?path= 与原版 File›Open 的拾取器都落到这里）。
 // needAuth（403 acl_denied）时自动请求授权：fnOS 系统弹窗确认后重试一次。
+// 加载态：PS 启动画面式弹窗（openOverlay）浮在已有 UI 之上——传输阶段真实百分比+速度，
+// 授权等待提示，解析阶段（投递到引擎后无回调）indeterminate 扫动，成功 toast 由引擎就绪或超时兑底后撤除。
 async function openNasPath(path) {
   const L = t();
   const name = path.split("/").pop();
   state.inflight++;
-  toast(L.loading(name), "info", 60000);
+  const t0 = performance.now();
+  openOverlayShow(L.loading(name), "", 0);
+  const speedText = (got) => {
+    const sec = Math.max(0.05, (performance.now() - t0) / 1000);
+    return `${fmtSize(Math.round(got / sec))}/s`;
+  };
   const tryFetch = () => fetchNasFile(path, (got, total) => {
-    toast(`${L.loading(name)} ${((got / total) * 100).toFixed(0)}%`, "info", 60000);
+    const pct = total > 0 ? (got / total) * 100 : 0;
+    openOverlaySet(L.loading(name), `${fmtSize(got)} / ${fmtSize(total)} · ${speedText(got)}`, pct);
   });
   try {
     let fetched;
@@ -312,19 +381,27 @@ async function openNasPath(path) {
       fetched = await tryFetch();
     } catch (e) {
       if (!e.needAuth || !path.startsWith("/vol1/")) throw e;
-      // 未授权：提示 + authorizeUserFile 弹窗 + 重试一次
+      // 未授权：弹窗内提示 + authorizeUserFile 系统弹窗 + 重试一次
+      openOverlaySet(L.authPrompt(name), L.authWait, null);
       toast(L.authPrompt(path), "warn", 8000);
       const ok = await authorizeDir(path);
       if (!ok) throw e;
+      openOverlaySet(L.loading(name), "", 0);
       fetched = await tryFetch();
     }
     const { blob, meta } = fetched;
     const file = new File([blob], meta.name, { type: blob.type || "application/octet-stream" });
     beacon("file_fetched", { name: meta.name, size: meta.size, writable: meta.writable });
+    // 传输完成 → 解析阶段（引擎无回调可监听）：indeterminate 扫动，按大小估算持有时间
+    //（500ms + 120ms/MB，上限 6s）后自动撤，避免文档已就绪却还挡住交互
+    openOverlaySet(L.parsing, meta.displayPath || meta.name, null);
+    const parseHold = Math.min(6000, 500 + (meta.size / 1048576) * 120);
+    setTimeout(() => { if (openOverlay) openOverlayDone(); }, parseHold);
     injectFileIntoEngine(file);
     state.current = meta;
     toast(L.loaded(meta.displayPath || meta.name, fmtSize(meta.size)), "ok", 6000);
   } catch (e) {
+    openOverlayDone();
     console.error("photocraft-fnos: open failed", e);
     beacon("open_failed", { code: e.code || null, status: e.status || null, needAuth: !!e.needAuth, msg: e.message || String(e) });
     if (e.code === "file_too_large") toast(L.tooLarge(Math.round((e.size || 0) / 1048576), Math.round((e.limit || 0) / 1048576)), "error", 8000);
@@ -542,6 +619,39 @@ css.textContent = `
   #pc_fnos_toast[data-kind="ok"] { border-color: rgba(80,200,120,.55); }
   #pc_fnos_toast[data-kind="warn"] { border-color: rgba(230,180,60,.55); }
   #pc_fnos_toast[data-kind="error"] { border-color: rgba(230,80,80,.6); }
+
+  /* ---- 文件打开加载弹窗（PS 启动画面式，复用启动页视觉） ---- */
+  #pc_open_overlay { position: absolute; inset: 0; z-index: 2147483000; display: flex;
+    align-items: center; justify-content: center; background: rgba(10,14,22,0.44);
+    opacity: 0; pointer-events: none; transition: opacity .28s ease-out; }
+  #pc_open_overlay.on { opacity: 1; pointer-events: auto; }
+  #pc_open_card { width: min(560px, 82vw); aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden;
+    display: flex; flex-direction: column; justify-content: flex-end; align-items: center;
+    padding: 0 28px 7%; text-align: center; color: #e8e4da; font: 14px system-ui, -apple-system, sans-serif; gap: 9px;
+    background-image: linear-gradient(180deg, rgba(16,22,35,0.10) 0%, rgba(16,22,35,0.42) 58%, rgba(11,15,24,0.88) 100%),
+      url('assets/splash.jpg');
+    background-size: cover; background-position: center 42%;
+    box-shadow: 0 18px 60px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,0.08);
+    transform: scale(.96); transition: transform .28s ease-out, opacity .28s ease-out; opacity: 0; }
+  #pc_open_overlay.on #pc_open_card { transform: scale(1); opacity: 1; }
+  #pc_open_card #pc_open_brand { font-family: Georgia, 'Times New Roman', serif; font-size: 26px;
+    letter-spacing: 0.04em; color: #f2eee4; text-shadow: 0 1px 14px rgba(10,14,22,0.85); }
+  #pc_open_card #pc_open_sub { font-size: 10px; letter-spacing: 0.32em; text-transform: uppercase;
+    color: rgba(232,228,218,0.66); text-shadow: 0 1px 8px rgba(10,14,22,0.8); margin-top: -7px; }
+  #pc_open_card #pc_open_status { margin: 0; max-width: 88%; line-height: 1.45; word-break: break-all;
+    text-shadow: 0 1px 8px rgba(10,14,22,0.85); }
+  #pc_open_card #pc_open_bar_wrap { width: min(300px, 72%); height: 4px; border-radius: 999px;
+    background: rgba(232,228,218,0.16); overflow: hidden; }
+  #pc_open_card #pc_open_bar { width: 0%; height: 100%; border-radius: 999px;
+    background: linear-gradient(90deg, #d9b36c, #f0d9a8); transition: width 200ms ease-out; }
+  #pc_open_card.indeterminate #pc_open_bar { width: 34% !important; animation: pc_scan 1.1s ease-in-out infinite alternate; }
+  @keyframes pc_scan { from { margin-left: -34%; } to { margin-left: 100%; } }
+  #pc_open_card #pc_open_detail { font-size: 12px; color: rgba(232,228,218,0.62); min-height: 16px;
+    text-shadow: 0 1px 6px rgba(10,14,22,0.8); }
+  @media (prefers-reduced-motion: reduce) {
+    #pc_open_card.indeterminate #pc_open_bar { animation: none; }
+    #pc_open_overlay, #pc_open_card { transition: none; }
+  }
 `;
 document.head.append(css);
 
