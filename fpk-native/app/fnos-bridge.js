@@ -275,13 +275,19 @@ function randomState() {
 // openAppAuth 路由授权（独立浏览器无宿主桥时的唯一出路）：打开 fnOS 系统
 // /app-auth/<method> 页（系统自带授权引导 UI），结果经 /app/photocraft/auth-callback.html
 // 同源 postMessage 回传。kind："pick" resolve 路径数组；"authorize" resolve 布尔。
+// lastAuthFailReason：最近一次路由授权失败的原因（0.29.7 诊断：fnOS 授权 API 对
+// 不存在/用户边界外的路径返回业务错误 → 回调 status=error，用户只看到「未完成授权」
+// 无从判断；带原因后一次操作即可定位）。
+let lastAuthFailReason = null;
 function routeAuth(method, params, kind) {
   return new Promise((resolve) => {
     const authState = randomState();
     const isAuth = kind === "authorize";
+    lastAuthFailReason = null;
     const timer = setTimeout(() => {
       if (state.pendingAuth && state.pendingAuth.state === authState) {
         state.pendingAuth = null;
+        lastAuthFailReason = "timeout";
         toast(t().authTimeout, "warn");
         resolve(isAuth ? false : []);
       }
@@ -292,9 +298,10 @@ function routeAuth(method, params, kind) {
       redirectUri: "/app/photocraft/auth-callback.html",
       state: authState,
       ...params,
-    }, { target: "_blank", features: "width=750,height=630" }).catch(() => {
+    }, { target: "_blank", features: "width=750,height=630" }).catch((e) => {
       clearTimeout(timer);
       state.pendingAuth = null;
+      lastAuthFailReason = `openAppAuth: ${e && e.message || e}`;
       resolve(isAuth ? false : []);
     });
   });
@@ -329,8 +336,10 @@ window.addEventListener("message", (event) => {
   if (result.state && result.state !== pending.state) return;  // 非本次请求，忽略
   clearTimeout(pending.timer);
   state.pendingAuth = null;
-  if (pending.kind === "authorize") pending.resolve(result.status === "success");
-  else if (result.status === "success") pending.resolve(result.path || []);
+  const ok = result.status === "success";
+  if (!ok) lastAuthFailReason = result.error || result.status || "unknown";
+  if (pending.kind === "authorize") pending.resolve(ok);
+  else if (ok) pending.resolve(result.path || []);
   else pending.resolve([]);
 });
 
@@ -370,7 +379,12 @@ window.addEventListener("message", (event) => {
   authorizeDir(dir).then((ok) => {
     event.source.postMessage(JSON.stringify({ fnosAuthResult: { ok } }), "*");
     if (ok) toast(t().authOk, "ok", 4000);
-    else toast(t().authFail, "warn", 6000);
+    else {
+      // 0.29.7：失败原因透出（fnOS 授权 API 对不存在/边界外路径回 status=error，
+      // 用户只看到「未完成授权」无从判断）。console 留全量现场。
+      console.error("photocraft-fnos: authorizeDir failed", { dir, reason: lastAuthFailReason });
+      toast(`${t().authFail}（${lastAuthFailReason || "unknown"}）`, "warn", 9000);
+    }
   });
 });
 
