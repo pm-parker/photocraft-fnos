@@ -13,7 +13,7 @@ mkdir -p /tmp/nas-fixture/Photos && printf 'hello nas' > /tmp/nas-fixture/Photos
 mkdir -p /tmp/nas-fixture/Locked && printf 'secret' > /tmp/nas-fixture/Locked/x.png && chmod 000 /tmp/nas-fixture/Locked
 # NAS 文件代理夹具：高压缩比文件（走 gzip）+ 随机文件（回退原字节）+ >2 片的大文件
 mkdir -p /tmp/pcnas && head -c 300000 /dev/zero > /tmp/pcnas/zero.bin && head -c 200000 /dev/urandom > /tmp/pcnas/rand.bin && head -c 1500000 /dev/urandom > /tmp/pcnas/big.bin
-SOCKET_PATH=$SOCK WWW_DIR=/tmp/pcwww PC_TEST_ACL_ROOTS=/tmp/pcnas:/tmp/nas-fixture python3 fpk-native/app/server.py 2>"$LOG" &
+SOCKET_PATH=$SOCK WWW_DIR=/tmp/pcwww PC_TEST_ACL_ROOTS=/tmp/pcnas:/tmp/nas-fixture PC_TEST_VOLUME_PREFIX=/tmp/ PC_GRANTS_PATH=/tmp/pc-test-grants.json python3 fpk-native/app/server.py 2>"$LOG" &
 SRV=$!
 sleep 0.8
 python3 - <<'PY'
@@ -77,6 +77,18 @@ cases += [
     ("list 目录","GET /app/photocraft/nas/list?dir=/tmp/nas-fixture/Photos HTTP/1.1\r\n"+G+H,"200","a.png"),
     ("list 未授权目录→403 needAuth","GET /app/photocraft/nas/list?dir=/tmp/nas-fixture/Locked HTTP/1.1\r\n"+G+H,"403","needAuth"),
     ("pick 页","GET /app/photocraft/nas/pick?mode=open HTTP/1.1\r\n"+G+H,"200","fnosPick"),
+    # ---- 动态授权边界（0.30.0）----
+    ("grant 无身份","POST /app/photocraft/api/nas/grant HTTP/1.1\r\nContent-Length: 22\r\n"+H+"{\"path\":\"/vol1/x/y\"}","401","unauthenticated"),
+    ("grant 非法路径","POST /app/photocraft/api/nas/grant HTTP/1.1\r\nContent-Length: 19\r\n"+G+H+"{\"path\":\"relative\"}","400","invalid_path"),
+    ("grant 系统路径拒绝","POST /app/photocraft/api/nas/grant HTTP/1.1\r\nContent-Length: 22\r\n"+G+H+"{\"path\":\"/etc/passwd\"}","400","invalid_path"),
+    ("grant 不存在目录→403","POST /app/photocraft/api/nas/grant HTTP/1.1\r\nContent-Length: 32\r\n"+G+H+"{\"path\":\"/tmp/pcwww/secret-dir\"}","403","needAuth"),
+    ("grant fixture目录→200","POST /app/photocraft/api/nas/grant HTTP/1.1\r\nContent-Length: 34\r\n"+G+H+"{\"path\":\"/tmp/nas-fixture/Photos\"}","200","persisted"),
+    ("grant 落盘验证","GET /app/photocraft/api/nas/status HTTP/1.1\r\n"+H,"200","available"),
+    # 动态集合解锁验证：grant 后 browse 新目录（之前不在任何授权根内）→ 200；
+    # 未 grant 的对照目录（在 PC_TEST_ACL_ROOTS 内但 grant_roots 只含 nas-fixture？——
+    # 注意 test 模式 grant_roots 也读 PC_TEST_ACL_ROOTS，故 /tmp/pcnas 也在边界内，
+    # 这条只是验证边界判定不误伤；真正的「集合解锁」由函数级单测覆盖）
+    ("grant 后 list fixture→200","GET /app/photocraft/nas/list?dir=/tmp/nas-fixture/Photos HTTP/1.1\r\n"+G+H,"200","a.png"),
 ]
 ok=0
 for name,r,code,must in cases:

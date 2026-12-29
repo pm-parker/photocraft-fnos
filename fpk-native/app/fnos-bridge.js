@@ -346,19 +346,43 @@ window.addEventListener("message", (event) => {
 // ---- pick 页授权接力：nas/pick iframe 遇 403 needAuth 时请求 authorizeUserFile ----
 // 目录授权是 fnOS 用户授权模型的核心：用户在系统弹窗里点「允许」后，目录即授权给应用，
 // OS ACL 放行，/nas/list 就能列了。结果回传 {fnosAuthResult:{ok}} 给 iframe 自动重列。
+// 0.30.0：授权成功后上报服务端记录动态边界。fnOS 的授权只改系统授权记录，
+// 不会让 grant_roots 起死回生（listVolumeRoots 200005）；服务端把这个路径
+// 持久化为额外授权根，授权后的重试才能过边界判定（共享空间目录的关链）。
+async function reportGrant(path) {
+  try {
+    const r = await fetch(`${API}/grant`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    });
+    if (!r.ok) throw new Error(`grant report rejected: HTTP ${r.status}`);
+    return true;
+  } catch (e) {
+    console.error("photocraft-fnos: grant report failed", e);
+    return false;
+  }
+}
+
 async function authorizeDir(path) {
   // 独立浏览器（无宿主桥）：sdk.authorizeUserFile 会抛 "Host bridge is not available"
   // 且静默失败，必须走 openAppAuth 路由授权（fnOS 系统授权引导页，0.29.6）——
   // 与 pickUserFile 的 pickViaAuth 同一待遇。
-  if (sdk.isStandaloneWeb) return authorizeViaAuth(path);
-  try {
-    await sdk.ready();
-    const res = await sdk.authorizeUserFile(path);   // fnOS 系统授权弹窗（用户确认）
-    return !!(res && res.code === 0 && res.data && res.data.length);
-  } catch (e) {
-    console.error("photocraft-fnos: authorizeUserFile failed", e);
-    return false;
+  let ok = false;
+  if (sdk.isStandaloneWeb) {
+    ok = await authorizeViaAuth(path);
+  } else {
+    try {
+      await sdk.ready();
+      const res = await sdk.authorizeUserFile(path);   // fnOS 系统授权弹窗（用户确认）
+      ok = !!(res && res.code === 0 && res.data && res.data.length);
+    } catch (e) {
+      console.error("photocraft-fnos: authorizeUserFile failed", e);
+      return false;
+    }
   }
+  if (ok) await reportGrant(path);   // 授权成功 → 服务端记住这个边界（失败不影响授权本身）
+  return ok;
 }
 window.addEventListener("message", (event) => {
   // 来源白名单：①顶层窗口自己（open/save 流程的 needAuth 自动授权）②本应用的 nas_pick

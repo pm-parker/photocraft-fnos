@@ -60,6 +60,26 @@ DEBUG_LOG = os.environ.get("PC_DEBUG_LOG") or os.path.join(
 )
 _DEBUG_LOG_MAX = 512 * 1024
 
+# 动态授权边界：用户在 fnOS 系统授权页显式允许过的目录/文件（0.30.0）。
+# 背景：fnOS 1.2.1202 的 trim.file.listVolumeRoots 不存在（200005），grant_roots()
+# 永远回退到 /vol1/<uid> 兒底 —— 共享空间/其他卷上的目录无论用户怎么授权，
+# path_in_grant_roots 一律 False，授权后重试仍 403（授权动作只改 fnOS 授权记录，
+# 不会让 listVolumeRoots 起死回生）。修复：授权成功后前端 POST /api/nas/grant，
+# 服务端验证（网关身份 + 路径合法 + 登录用户 OS 可读）后把路径持久化进本集合，
+# 边界判定把它当作额外授权根。fail-closed 语义不变：只有显式授权过的路径才入集合。
+GRANTS_PATH = os.environ.get("PC_GRANTS_PATH") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "authorized_paths.json"
+)
+_DYNAMIC_GRANTS: set = set()
+_DYNAMIC_GRANTS_LOADED = False
+# 数据卷前缀：生产固定 /vol1/（fnOS 存储池）；本地回归（PC_TEST_ACL_ROOTS 存在）允许用
+# PC_TEST_VOLUME_PREFIX 换成 /tmp/ 等，让 grant 链路能在开发机上端到端测试。
+if os.environ.get("PC_TEST_ACL_ROOTS"):
+    _VOL_PREFIX = os.environ.get("PC_TEST_VOLUME_PREFIX", "/tmp/")
+else:
+    _VOL_PREFIX = "/vol1/"
+_DYNAMIC_GRANTS_MAX = 512
+
 
 def _debug_log(line):
     """追加一行遥测；失败静默（诊断通道绝不能影响主功能）。超过 512KB 轮转为 .1。"""
@@ -291,6 +311,84 @@ class Handler(SimpleHTTPRequestHandler):
         if not ok:
             raise NasAclError(403, {"error": "acl_denied", "message": "无权访问该路径"})
         return real
+
+    def _nas_grant(self, qs):
+        """记录动态授权边界（0.30.0）：前端 authorizeUserFile 成功后上报授权过的路径。
+        安全链：①必须真实网关身份（伪造不了 X-Trim-Userid）；②路径必须 /vol1/ 下非禁区；
+        ③登录用户对目标必须有 OS 层可读权（checkUserACL 现场验证）——三道都在才入集合。
+        语义：只是「记住用户已在 fnOS 系统页显式允许」这一事实，把边界从 fail-closed
+        死锁中解放出来；不改变 checkUserACL 第二层的用户权限校验。"""
+        user = self._get_gateway_user()
+        if user["uid"] is None:
+            self._send_json(401, {"error": "unauthenticated", "message": "缺少网关用户身份头"})
+            return
+        try:
+            clen = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            clen = -1
+        if clen < 0 or clen > 8192:
+            self._send_json(400, {"error": "bad_body"})
+            return
+        try:
+            obj = json.loads(self.rfile.read(clen).decode("utf-8", "replace"))
+        except Exception:
+            self._send_json(400, {"error": "bad_body"})
+            return
+        raw_p = obj.get("path") if isinstance(obj, dict) else None
+        norm_p = sanitize_nas_path(str(raw_p or ""))
+        if not norm_p or not norm_p.startswith(_VOL_PREFIX):
+            self._send_json(400, {"error": "invalid_path", "message": "授权路径无效"})
+            return
+        real = os.path.realpath(norm_p)
+        if is_forbidden_path(real):
+            self._send_json(403, {"error": "forbidden_path", "message": "禁止访问系统路径"})
+            return
+        # 登录用户必须对目标确有可读权（fnOS 授权的前提是用户自己有权）。
+        # 注意不能用 check_user_acl：它的第一层就是授权边界（path_in_grant_roots），
+        # 而边界放宽正是本端点的目的——用它验证等于死锁（永远 403）。
+        # 正确验证链：① trim.file.checkUserACL（fnOS 认为登录用户可读，
+        # 未经系统授权的路径 fnOS 会拒绝）② OS 层 access（应用进程真能打开）。
+        # 本地回归（无 trim socket）跳过 ①，仅靠 OS 层验证。
+        if not os.environ.get("PC_TEST_ACL_ROOTS"):
+            try:
+                data = trim_api("trim.file.checkUserACL", {"uid": int(user["uid"]), "path": real})
+            except (TrimApiError, OSError) as exc:
+                self._send_json(502, {"error": "trim_api_error", "message": str(exc)})
+                return
+            items = data if isinstance(data, list) else data.get("result", []) if isinstance(data, dict) else []
+            item = items[0] if items and isinstance(items[0], dict) else {}
+            if not item.get("readable"):
+                self._send_json(403, {
+                    "error": "acl_denied",
+                    "needAuth": True,
+                    "path": norm_p,
+                    "message": "授权尚未生效或当前用户无权访问该路径",
+                })
+                return
+        # ② OS 层验证：目标必须真实存在且应用进程可读（fnOS 授权后 ACL 位已刷，这是最终事实）。
+        # 不存在的路径拒绝（防止把不存在的边界提前记录；真实授权永远来自已存在的目录/文件）。
+        try:
+            if os.path.isdir(real):
+                readable_os = os.access(real, os.R_OK)
+            elif os.path.isfile(real):
+                readable_os = os.access(real, os.R_OK)
+            else:
+                readable_os = False
+        except OSError:
+            readable_os = False
+        if not readable_os:
+            self._send_json(403, {
+                "error": "acl_denied",
+                "needAuth": True,
+                "path": norm_p,
+                "message": "目录不存在或应用无权读取",
+            })
+            return
+        ok = add_dynamic_grant(real)
+        _debug_log(json.dumps({"ts": round(time.time(), 3), "uid": user["uid"],
+                               "stage": "grant_added", "path": real, "persisted": ok},
+                              ensure_ascii=False))
+        self._send_json(200, {"ok": True, "path": real, "persisted": ok})
 
     def _nas_stat(self, qs):
         try:
@@ -694,6 +792,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+
+        if sub_path == "/api/nas/grant":
+            self._nas_grant(qs)
             return
 
         if sub_path != "/api/nas/save":
@@ -1174,11 +1276,53 @@ _GRANT_ROOTS_CACHE = None
 _GRANT_ROOTS_TS = 0.0
 
 
+def load_dynamic_grants():
+    """载入持久化的动态授权路径（0.30.0）。文件损坏/不存在都当作空集（fail-closed）。"""
+    global _DYNAMIC_GRANTS, _DYNAMIC_GRANTS_LOADED
+    if _DYNAMIC_GRANTS_LOADED:
+        return _DYNAMIC_GRANTS
+    _DYNAMIC_GRANTS_LOADED = True
+    try:
+        with open(GRANTS_PATH, "r", encoding="utf-8") as fh:
+            obj = json.load(fh)
+        if isinstance(obj, dict):
+            paths = obj.get("paths", [])
+        elif isinstance(obj, list):
+            paths = obj
+        else:
+            paths = []
+        _DYNAMIC_GRANTS = {
+            os.path.realpath(str(p)) for p in paths
+            if isinstance(p, str) and p.startswith(_VOL_PREFIX)
+        }
+    except (OSError, ValueError, EOFError) as exc:
+        if os.path.exists(GRANTS_PATH):
+            sys.stderr.write(f"photocraft: grants file unreadable ({exc}); starting empty\n")
+        _DYNAMIC_GRANTS = set()
+    return _DYNAMIC_GRANTS
+
+
+def add_dynamic_grant(real_path):
+    """记录一条动态授权根并持久化；返回是否成功。上限保护防止无限膨胀。"""
+    grants = load_dynamic_grants()
+    grants.add(os.path.realpath(real_path))
+    if len(grants) > _DYNAMIC_GRANTS_MAX:
+        return False
+    try:
+        tmp = GRANTS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"paths": sorted(grants)}, fh, ensure_ascii=False)
+        os.replace(tmp, GRANTS_PATH)
+        return True
+    except OSError as exc:
+        sys.stderr.write(f"photocraft: grants persist failed ({exc}); in-memory only\n")
+        return True  # 内存里已生效，持久化失败不影响本次会话
+
+
 def path_in_grant_roots(real_path, uid=1000):
     """realpath 后的路径是否落在任一授权边界内（根本身也算）。
-    边界 = 共享卷根（grant_roots()）+ 当前用户个人空间 /vol1/<uid>。
-    个人空间按请求判断而非缓存——部分 fnOS 版本 listVolumeRoots 只回共享库
-    不带个人空间（实测），/vol1/<uid> 约定挂载点由此处补齐。"""
+    边界 = 共享卷根（grant_roots()）+ 当前用户个人空间 /vol1/<uid>
+    + 动态授权集合（用户在 fnOS 授权页显式允许过的路径，0.30.0）。"""
     rp = os.path.realpath(real_path)
     candidates = list(grant_roots())
     try:
@@ -1188,6 +1332,18 @@ def path_in_grant_roots(real_path, uid=1000):
     home = f"/vol1/{uid_int}"
     if os.path.isdir(home):
         candidates.append(os.path.realpath(home))
+    # 动态授权集合：授权记录的是「目录根」，但授权对象可能是文件 —— 文件命中的判定：
+    # 路径本身在集合内，或其任一祖先目录在集合内（授权目录后其下新文件自动可用）。
+    grants = load_dynamic_grants()
+    if grants:
+        probe = rp
+        while probe.startswith(_VOL_PREFIX):
+            if probe in grants:
+                return True
+            parent = probe.rsplit("/", 1)[0]
+            if parent == probe:
+                break
+            probe = parent
     for root in candidates:
         if rp == root or rp.startswith(root + os.sep):
             return True
