@@ -34,6 +34,21 @@ rustup target list --installed | grep -q wasm32-unknown-unknown || {
 
 cd "$SRC"
 
+# 0. craft-i18n：嵌入翻译目录（缺失时界面强制英文）。锁上游 flatpak 固定的 commit e56d26244。
+I18N_DIR="${CRAFT_I18N_DIR:-$ROOT/.cache/craft-i18n}"
+I18N_REV="e56d26244bbac099bfd42e23fb12f78a4be418a7"
+if [ ! -d "$I18N_DIR/.git" ]; then
+  echo "[i18n] shallow clone craft-i18n @ $I18N_REV → $I18N_DIR"
+  rm -rf "$I18N_DIR"; mkdir -p "$(dirname "$I18N_DIR")"
+  git clone --depth 1 https://github.com/storytold/craft-i18n "$I18N_DIR"
+  ( cd "$I18N_DIR" && git fetch --depth 1 origin "$I18N_REV" && git checkout --detach FETCH_HEAD ) \
+    || { echo "build-fnos-wasm: 无法检出 craft-i18n $I18N_REV（网络断时用已有 $I18N_DIR 缓存重试）" >&2; }
+fi
+export CRAFT_I18N_DIR="$I18N_DIR"
+export CRAFT_I18N_REQUIRED=1
+
+echo "[i18n] CRAFT_I18N_DIR=$CRAFT_I18N_DIR"
+
 # 1. 应用 patches（幂等：已应用则跳过）
 for p in "$ROOT"/patches/apps/photocraft-web/*.patch "$ROOT"/patches/apps/photocraft-web/src/*.patch \
          "$ROOT"/patches/crates/ui-egui/src/*.patch "$ROOT"/patches/crates/ui-egui/src/app/*.patch \

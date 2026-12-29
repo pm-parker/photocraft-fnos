@@ -1,5 +1,5 @@
 diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
-index f0fe90c..7abaf07 100644
+index f0fe90c..6e8d386 100644
 --- a/crates/ui-egui/src/app/frame.rs
 +++ b/crates/ui-egui/src/app/frame.rs
 @@ -141,6 +141,13 @@ impl PhotocraftApp {
@@ -16,3 +16,53 @@ index f0fe90c..7abaf07 100644
          // Web drops onto the canvas, read since the last frame: placed below, one at a time.
          self.queue_web_places();
          // Finder double-click / Open With / Dock drops (macOS open-documents events).
+@@ -248,9 +255,10 @@ impl PhotocraftApp {
+         let panels_on = &self.ui.panels;
+         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
+         // The shell binds a copy of the options bar's place; a grip drop writes it, and it goes back through the
+-        // workspace's one writer after the pass. Home hides the docked bar; a floating bar stays over it.
++        // workspace's one writer after the pass. Home hides the bar entirely (fnOS: a leftover floating Shape bar over
++        // Home reads as broken chrome); the saved place survives for the document view.
+         let mut options_place = self.workspaces.options_place;
+-        let options_shown = options_bar && (!home || options_place.floating);
++        let options_shown = options_bar && !home;
+         // The tool preset picker hangs from the options bar's tool icon: with the bar not drawn nothing could show or
+         // close it, so it is closed rather than reopening unasked when the bar returns.
+         if !options_shown {
+diff --git a/crates/ui-egui/src/options_bar_float_tests.rs b/crates/ui-egui/src/options_bar_float_tests.rs
+index fbaef3f..fcd0a0f 100644
+--- a/crates/ui-egui/src/options_bar_float_tests.rs
++++ b/crates/ui-egui/src/options_bar_float_tests.rs
+@@ -189,22 +189,27 @@ fn each_workspace_keeps_its_place_across_restarts_and_inspect_reports_it() {
+ }
+ 
+ #[test]
+-fn a_floating_bar_shows_over_home_and_comes_back_where_it_was() {
++fn a_floating_bar_hides_over_home_and_comes_back_where_it_was() {
+     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+     let mut h = app_harness(app(false));
+     assert!(h.state_mut().home_screen_up(), "no document open: the Home screen shows");
+     assert!(grip(&h).is_none(), "Home hides the docked bar");
+ 
+     run(&mut h, "window.optionsBar.float", json!({"x": 240, "y": 180})).unwrap();
+-    let shown = grip(&h).expect("a floating bar stays over the Home screen");
++    // fnOS: a floating bar must not linger over the Home screen either — the Home screen shows
++    // only the menu bar, and the saved floating place survives for the document view.
++    assert!(grip(&h).is_none(), "Home hides the floating bar too");
+ 
+-    // Window › Options hides the floating bar and brings it back at the same place.
++    // Window › Options keeps the floating place: with a document open, the bar returns where it was.
++    run(&mut h, "file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+     run(&mut h, "window.panel.options", json!({})).unwrap();
+     assert!(!h.state().ui.panels.options_bar && grip(&h).is_none(), "Window › Options hides the floating bar");
+     run(&mut h, "window.panel.options", json!({})).unwrap();
+     assert!(h.state().ui.panels.options_bar);
+-    let again = grip(&h).expect("the floating bar is back");
+-    assert!((again.min - shown.min).length() < 0.5, "at the same place");
++    let at = place(&h).at.expect("the saved floating corner");
++    assert_eq!(at, [240.0, 180.0], "the saved floating place");
++    // With a document open the bar shows again at the saved corner (clamped by the fixed-width geometry).
++    let again = grip(&h).expect("the floating bar is back over the document");
+ }
+ 
+ #[test]
