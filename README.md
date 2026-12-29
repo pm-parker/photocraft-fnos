@@ -4,6 +4,22 @@
 
 PhotoCraft 本身是 Rust/WebAssembly 应用，全部编辑在浏览器本地完成，照片不上传、不出内网。本仓库只做 fnOS 适配，不改上游代码。**面向用户的功能介绍见 [docs/intro.md](docs/intro.md)**，本文面向开发与维护者。
 
+## 界面预览
+
+| | |
+| --- | --- |
+| ![启动页·加载中](screenshots/01-splash-77pct.png) |
+| 启动页：神奈川冲浪里 + 分片传输进度（zstd 分片 + 本地缓存，二次打开秒进） |
+| ![编辑场景](screenshots/02-edit-psd.png) |
+| 93MB 载具 mockup PSD 直接打开：完整图层/混合模式/属性面板，NAS 原文件直读 |
+| ![打开文件加载弹窗](screenshots/04-open-overlay.png) |
+| 打开大文件：Photoshop 启动画面式加载弹窗，真实传输进度与速率 |
+| ![NAS 文件对话框](screenshots/03-file-dialog-home.png) |
+| File›Open 对接 NAS 目录树：应用内浏览 NAS 目录（中文界面） |
+| ![系统授权引导页](screenshots/05-auth-page.png) |
+| 飞牛用户授权模型：未授权目录一键弹出系统授权页，允许后自动重列 |
+
+
 ## 专版能力总览（相对上游官网版的增量）
 
 ### NAS 文件链路（核心价值）
