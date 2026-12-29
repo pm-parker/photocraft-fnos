@@ -272,19 +272,22 @@ function randomState() {
   return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function pickViaAuth(params) {
-  // openAppAuth 打开系统授权页；结果经 /app/photocraft/auth-callback.html 同源 postMessage 回传
+// openAppAuth 路由授权（独立浏览器无宿主桥时的唯一出路）：打开 fnOS 系统
+// /app-auth/<method> 页（系统自带授权引导 UI），结果经 /app/photocraft/auth-callback.html
+// 同源 postMessage 回传。kind："pick" resolve 路径数组；"authorize" resolve 布尔。
+function routeAuth(method, params, kind) {
   return new Promise((resolve) => {
     const authState = randomState();
+    const isAuth = kind === "authorize";
     const timer = setTimeout(() => {
       if (state.pendingAuth && state.pendingAuth.state === authState) {
         state.pendingAuth = null;
         toast(t().authTimeout, "warn");
-        resolve([]);
+        resolve(isAuth ? false : []);
       }
     }, AUTH_TIMEOUT_MS);
-    state.pendingAuth = { state: authState, resolve, timer };
-    sdk.openAppAuth("pickUserFile", {
+    state.pendingAuth = { state: authState, resolve, timer, kind: isAuth ? "authorize" : "pick" };
+    sdk.openAppAuth(method, {
       appName: "photocraft",
       redirectUri: "/app/photocraft/auth-callback.html",
       state: authState,
@@ -292,10 +295,13 @@ function pickViaAuth(params) {
     }, { target: "_blank", features: "width=750,height=630" }).catch(() => {
       clearTimeout(timer);
       state.pendingAuth = null;
-      resolve([]);
+      resolve(isAuth ? false : []);
     });
   });
 }
+
+const pickViaAuth = (params) => routeAuth("pickUserFile", params, "pick");
+const authorizeViaAuth = (path) => routeAuth("authorizeUserFile", { path }, "authorize");
 
 async function pickPaths({ directory, accept, title, okText }) {
   const params = { directory, title, okText, sidebarGroup: SIDEBAR, creatable: directory };
@@ -323,7 +329,8 @@ window.addEventListener("message", (event) => {
   if (result.state && result.state !== pending.state) return;  // 非本次请求，忽略
   clearTimeout(pending.timer);
   state.pendingAuth = null;
-  if (result.status === "success") pending.resolve(result.path || []);
+  if (pending.kind === "authorize") pending.resolve(result.status === "success");
+  else if (result.status === "success") pending.resolve(result.path || []);
   else pending.resolve([]);
 });
 
@@ -331,6 +338,10 @@ window.addEventListener("message", (event) => {
 // 目录授权是 fnOS 用户授权模型的核心：用户在系统弹窗里点「允许」后，目录即授权给应用，
 // OS ACL 放行，/nas/list 就能列了。结果回传 {fnosAuthResult:{ok}} 给 iframe 自动重列。
 async function authorizeDir(path) {
+  // 独立浏览器（无宿主桥）：sdk.authorizeUserFile 会抛 "Host bridge is not available"
+  // 且静默失败，必须走 openAppAuth 路由授权（fnOS 系统授权引导页，0.29.6）——
+  // 与 pickUserFile 的 pickViaAuth 同一待遇。
+  if (sdk.isStandaloneWeb) return authorizeViaAuth(path);
   try {
     await sdk.ready();
     const res = await sdk.authorizeUserFile(path);   // fnOS 系统授权弹窗（用户确认）
@@ -341,7 +352,13 @@ async function authorizeDir(path) {
   }
 }
 window.addEventListener("message", (event) => {
-  if (event.source !== window || event.origin !== window.location.origin) return;
+  // 来源白名单：①顶层窗口自己（open/save 流程的 needAuth 自动授权）②本应用的 nas_pick
+  // 同源 iframe（pick 页「授权此目录」按钮）。0.29.5 及之前 source===window 一刀切，
+  // 把 iframe 的授权请求全部静默丢弃——用户点「授权此目录」毫无反应（0.29.6 根因）。
+  const fromOwnIframe = event.source !== window
+    && Array.from(document.querySelectorAll("iframe")).some((f) => f.contentWindow === event.source);
+  if (event.source !== window && !fromOwnIframe) return;
+  if (event.origin !== window.location.origin) return;
   let msg = null;
   try { msg = JSON.parse(event.data); } catch { return; }
   if (!msg || !msg.fnosAuth) return;
