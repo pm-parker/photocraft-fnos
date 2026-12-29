@@ -257,7 +257,9 @@ pub fn nas_stat_sync(path: &str) -> Option<photocraft_ui_egui::FileStamp> {
 /// Open the fnOS folder tree and answer with the picked absolute path (`None` = cancel).
 ///
 /// Shows `nas/pick` (a server-generated folder tree) in a same-origin overlay iframe and
-/// awaits its `postMessage` result: JSON `{"fnosPick": {"path": "...", "cancel": true?}}`.
+/// awaits its `postMessage` result: JSON `{"fnosPick": {"path": "..."|null, "cancel": true?}}`.
+/// `path: null` + `cancel: true` is the picker's Cancel (button or Esc): parsed first, because a
+/// strict `path`-as-string chain silently drops the message and the dialog can never close.
 pub async fn pick(mode: &str, suggested: Option<&str>) -> Option<String> {
     let window = web_sys::window()?;
     let document = window.document()?;
@@ -269,17 +271,19 @@ pub async fn pick(mode: &str, suggested: Option<&str>) -> Option<String> {
         wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
             let Ok(me) = e.dyn_into::<web_sys::MessageEvent>() else { return };
             let Some(data) = me.data().as_string() else { return };
-            let parsed: Option<(String, bool)> = serde_json::from_str(&data)
+            let parsed: Option<(Option<String>, bool)> = serde_json::from_str(&data)
                 .ok()
                 .and_then(|v: serde_json::Value| {
                     let p = v.get("fnosPick")?;
-                    Some((
-                        p.get("path")?.as_str()?.to_string(),
-                        p.get("cancel").and_then(|c| c.as_bool()).unwrap_or(false),
-                    ))
+                    // Cancel carries `path: null` (post(null, true) in nas_pick): treat a missing
+                    // or null path as None instead of failing the whole parse.
+                    let path = p.get("path").and_then(|v| v.as_str()).map(str::to_string);
+                    let cancel = p.get("cancel").and_then(|c| c.as_bool()).unwrap_or(false);
+                    if path.is_none() && !cancel { return None; }   // not ours: unrelated message
+                    Some((path, cancel))
                 });
             if let Some((path, cancel)) = parsed {
-                let _ = tx.send(if cancel { None } else { Some(path) });
+                let _ = tx.send(if cancel || path.is_none() { None } else { Some(path.unwrap()) });
             }
         })
     };
@@ -305,7 +309,10 @@ pub async fn pick(mode: &str, suggested: Option<&str>) -> Option<String> {
     let _ = body.append_child(&overlay);
 
     // Yield to the browser event queue in ~16 ms steps until the picker answers, so the
-    // iframe stays interactive while this loop polls the channel.
+    // iframe stays interactive while this loop polls the channel. A watchdog (10 min) breaks
+    // the wait if the picker never answers (crashed iframe, dropped message): the overlay is
+    // removed and the pick resolves None instead of freezing the app forever.
+    let started = js_sys::Date::now();
     let result = loop {
         let tick = js_sys::Promise::new(&mut |resolve: js_sys::Function, _reject: js_sys::Function| {
             if let Some(w) = web_sys::window() {
@@ -319,6 +326,9 @@ pub async fn pick(mode: &str, suggested: Option<&str>) -> Option<String> {
         let _ = JsFuture::from(tick).await;
         if let Ok(msg) = rx.try_recv() {
             break msg;
+        }
+        if js_sys::Date::now() - started > 600_000.0 {
+            break None;
         }
     };
 

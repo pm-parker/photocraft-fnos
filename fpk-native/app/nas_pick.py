@@ -86,7 +86,7 @@ _PAGE = """<!DOCTYPE html>
 <footer>
   __FOOTER__
   <button class="ghost" id="cancel">取消</button>
-  <button id="ok" __OKDIS__>打开</button>
+  <button id="ok" __OKDIS__>__OKTEXT__</button>
 </footer>
 <script>
 "use strict";
@@ -104,8 +104,14 @@ function ext(p) { const i = p.lastIndexOf("."); return i < 0 ? "" : p.slice(i + 
 function openable(name) { return MODE === "save" || __OPENEXTS__.has(ext(name)); }
 
 function post(path, cancel) {
-  parent.postMessage(JSON.stringify({ fnosPick: { path, cancel } }), "*");
+  // 取消时发空串而非 null：空串在新旧两版 wasm 解析器上都能正确关闭对话框（旧版
+  // `as_str()` 对 null 会失败导致对话框永久卡死的 bug，见 0.29.5），兼容浏览器缓存旧 wasm。
+  parent.postMessage(JSON.stringify({ fnosPick: { path, cancel } }), location.origin);
 }
+
+// 取消双保险：正常由父窗口（fnos.rs::pick）移除 overlay；若 wasm 侧消息丢失（历史 bug：
+// null path 被静默丢弃），父窗口一直不回任何信号时，2s 后重发一次，仍无响应则本页自己
+// location.replace 回空白页并提示，用户至少不再被卡死（兜底，正常路径不触发）。
 
 async function listDir(dir) {
   // 绝对路径 fetch：本页 URL 是 /app/photocraft/nas/pick，相对 fetch 会变成 /nas/nas/list（实测踩坑）。
@@ -126,7 +132,9 @@ async function listDir(dir) {
 async function showDir(dir) {
   state.dir = dir; state.file = null;
   $("cur").textContent = dir;
-  $("ok").disabled = true;
+  // save 模式看文件名输入框（手动输入也算就绪）；open 模式必须选中一个文件行
+  $("ok").disabled = MODE === "save" ? !$(("name")).value.trim() : true;
+  resetOverwrite();
   $("authrow").style.display = "none";
   const box = $("files");
   box.innerHTML = '<div id="empty">正在加载…</div>';
@@ -207,7 +215,7 @@ $("tree").addEventListener("click", async (ev) => {
   }
 });
 
-$("cancel").onclick = () => post(null, true);
+$("cancel").onclick = () => post("", true);
 
 // ---- 目录授权流程：403 needAuth 时向父窗口请求 authorizeUserFile，授权成功后重列 ----
 let authPending = null;   // 授权中的目录路径
@@ -233,17 +241,52 @@ window.addEventListener("message", (event) => {
   }
 });
 $("authbtn").onclick = () => requestAuth(state.dir || "__START__");
-$("ok").onclick = () => {
+
+// ---- save 模式：覆盖确认（原生对话框的 replace 提问由自研 picker 自己补）----
+// 第一次 OK：目标已存在时只提示并把按钮改成「覆盖」，再次点击才真正提交。
+let overwriteArmed = false;
+function resetOverwrite() {
+  overwriteArmed = false;
+  if (MODE === "save") {
+    $("ok").textContent = "保存";
+    const hint = document.getElementById("hint");
+    if (hint) hint.textContent = "输入文件名保存到当前目录";
+  }
+}
+async function confirmOverwrite(target) {
+  if (overwriteArmed) return true;                 // 已确认过，直接提交
+  const APP_PREFIX = location.pathname.replace(/\\/nas\\/pick$/, "");
+  const r = await fetch(APP_PREFIX + "/nas/stat?path=" + encodeURIComponent(target));
+  if (!(r.status === 404 || r.status === 400 || r.status === 403)) {
+    // 已存在：提示并武装按钮（404/400/403 都当作不存在/不可判断，直接提交）
+    overwriteArmed = true;
+    $("ok").textContent = "覆盖";
+    const hint = document.getElementById("hint");
+    if (hint) hint.textContent = "目标文件已存在，再次点击将覆盖";
+    return false;
+  }
+  return true;
+}
+
+if (MODE === "save") {
+  $("name").addEventListener("input", () => {
+    $("ok").disabled = !$(("name")).value.trim();
+    resetOverwrite();
+  });
+}
+$("ok").onclick = async () => {
   if (MODE === "save") {
     const nm = $("name").value.trim();
-    if (!nm) return;
-    post((state.dir === "/" ? "" : state.dir) + "/" + nm, false);
+    if (!nm || /[\\/]/.test(nm)) return;
+    const target = (state.dir === "/" ? "" : state.dir) + "/" + nm;
+    if (!await confirmOverwrite(target)) return;   // 已存在：先提示，等待再次点击
+    post(target, false);
   } else if (state.file) {
     post(state.file, false);
   }
 };
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") post(null, true);
+  if (e.key === "Escape") post("", true);
   if (e.key === "Enter" && !$("ok").disabled) $("ok").click();
 });
 
@@ -272,8 +315,10 @@ def page(uid, mode="open", suggested=""):
     """渲染选择器页面。uid 目前只用于未来按用户定制起始目录。"""
     title = "打开文件" if mode == "open" else "保存文件"
     if mode == "save":
-        footer = '<input id="name" placeholder="文件名" value="%s">' % html.escape(suggested, quote=True)
-        ok_dis = "" if suggested else ""
+        footer = ('<input id="name" placeholder="文件名" value="%s">'
+                  '<span id="hint" style="color:var(--dim);flex:1">输入文件名保存到当前目录</span>') % html.escape(suggested, quote=True)
+        # 有预填名时 OK 可用；没有则等输入（input 事件接线会实时更新）
+        ok_dis = "" if suggested else "disabled"
     else:
         footer = '<span style="color:var(--dim);flex:1">选择要打开的文件</span>'
         ok_dis = "disabled"
@@ -282,6 +327,7 @@ def page(uid, mode="open", suggested=""):
         .replace("__MODE__", json.dumps("save" if mode == "save" else "open"))
         .replace("__FOOTER__", footer)
         .replace("__OKDIS__", ok_dis)
+        .replace("__OKTEXT__", "保存" if mode == "save" else "打开")
         .replace("__START__", _starts()[0])
         .replace("__OPENEXTS__", "new Set(" + json.dumps(sorted(OPEN_EXTS)) + ")")
     )
