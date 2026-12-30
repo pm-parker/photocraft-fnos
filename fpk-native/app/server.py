@@ -117,6 +117,10 @@ FORBIDDEN_PREFIXES = (
     "/root",
     "/var/run",
     "/run",
+    # macOS 开发机：/etc、/var 等是 /private/* 的符号链接，realpath 后落在 /private/ 下；
+    # 不加这两条，本地门禁 test-server-local.sh 的「禁系统路径」用例会误判（fnOS 无 /private，线上无影响）。
+    "/private/etc",
+    "/private/var/run",
 )
 
 NO_CACHE = (

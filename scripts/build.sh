@@ -187,28 +187,22 @@ if [ "$VARIANT" = native ]; then
   chmod +x "$PKG/app/server.py" "$PKG/cmd/"*
   grep -q '^install_dep_apps=python312' "$PKG/manifest" || {
     echo "build.sh: native manifest 缺 install_dep_apps=python312" >&2; exit 1; }
-  # NAS 引擎（0.27.0 方案 B）：每用户一个 photocraft-cli serve 子进程
+  # Studio 模式遗留层（engine.py / studio.py / ws.py / studio.html / engine-meta）。
+  # 0.28.8 起 Studio 入口已下线（ui/config 无 photocraft.studio），这些文件随包保留以便复用，
+  # 但**引擎二进制 bin/photocraft-cli 不再随包**：
+  #   - 没有任何 UI 入口会启动引擎，装了也没人用；
+  #   - 它是 musl 静态 ELF，只能绑一种 CPU 架构；而 manifest 是 platform=all，
+  #     带 x86-64 二进制提交会被应用市场拒审（ARM 设备 Exec format error，0.30.0 审核反馈）。
+  # 包内不含任何架构相关二进制 → 纯 Python + wasm，天然全架构可用。
+  # 如需在测试机跑 Studio 协议回归，用 PC_ENGINE_CLI 指向本机引擎（engine.py 读取该变量）。
   for f in engine.py studio.py ws.py studio.html engine-meta/commands.json; do
     [ -f "$PKG/app/$f" ] || { echo "build.sh: fpk-native/app/$f 缺失（引擎适配层 / 浏览器壳）" >&2; exit 1; }
   done
-  if [ ! -x "$PKG/app/bin/photocraft-cli" ]; then
-    echo "build.sh: fpk-native/app/bin/photocraft-cli 缺失或不可执行。" >&2
-    echo "         构建：git clone https://github.com/storytold/photocraft && cargo build --release -p photocraft-cli &&" >&2
-    echo "         strip --strip-all target/release/photocraft-cli && cp 到 fpk-native/app/bin/" >&2
-    exit 1
+  # 守门：bin/ 若残留（旧构建产物 / 手工拷入的引擎），包会重新带上单架构 ELF → 拒审。必须清掉。
+  if [ -e "$PKG/app/bin" ]; then
+    echo "[fnos] removing stray $PKG/app/bin（引擎二进制不随包，见上方说明）"
+    rm -rf "$PKG/app/bin"
   fi
-  # ELF 头校验（不依赖 file 命令）：e_machine=0x3E=x86-64
-  python3 - "$PKG/app/bin/photocraft-cli" <<'PY' || exit 1
-import sys, struct
-p = sys.argv[1]
-with open(p, 'rb') as f:
-    h = f.read(20)
-if h[:4] != b'\x7fELF':
-    sys.exit("build.sh: bin/photocraft-cli 不是 ELF 文件")
-machine = struct.unpack('<H', h[18:20])[0]
-if machine != 0x3E:
-    sys.exit("build.sh: bin/photocraft-cli 不是 x86-64（e_machine=0x%x；fnOS 当前只打包 x86_64）" % machine)
-PY
 fi
 
 # ---------- 2. fnpack ----------
