@@ -203,6 +203,8 @@ if [ "$VARIANT" = native ]; then
     echo "[fnos] removing stray $PKG/app/bin（引擎二进制不随包，见上方说明）"
     rm -rf "$PKG/app/bin"
   fi
+  # 运行时副产物（本地门禁/调试会生成），不该进包
+  rm -rf "$PKG/app/__pycache__" "$PKG/app/debug.log" "$PKG/app/debug.log.1"
 fi
 
 # ---------- 2. fnpack ----------
@@ -230,5 +232,12 @@ FPK="$(ls -t "$PKG"/*.fpk 2>/dev/null | head -1)"
 [ -n "$FPK" ] || { echo "build.sh: fnpack 没有产出 .fpk" >&2; exit 1; }
 SUFFIX=""; [ "$SIGN" = 1 ] && SUFFIX="-signed"
 OUT="$DIST/photocraft-${VERSION}-${VARIANT}${SUFFIX}.fpk"
-mv -f "$FPK" "$OUT"
+# 归档内 uid 规范化：fnOS 以 root 执行 cmd/*，非 0 uid 的文件会被剥掉执行位。
+# Linux 上 unshare -r 已在 fnpack 层解决；macOS 无 unshare，对 --nosign 包做后处理
+#（签名包不能改归档，签名后请用 appcenter-cli 装机验证 cmd/main 可执行）。
+if [ "$SIGN" = 0 ] && ! unshare -r --map-root-user true 2>/dev/null; then
+  python3 scripts/fix-fpk-uid.py "$FPK" "$OUT"
+else
+  mv -f "$FPK" "$OUT"
+fi
 echo "[build] ok: $OUT ($(du -h "$OUT" | cut -f1), variant=$VARIANT, signed=$SIGN)"

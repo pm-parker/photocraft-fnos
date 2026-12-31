@@ -54,6 +54,7 @@ import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import os from "node:os";
+import { fileURLToPath } from "node:url";
 
 const CHUNK_COUNT = 24;
 const GZIP_LEVEL = 9;
@@ -232,7 +233,9 @@ for (const f of fs.readdirSync(destDir)) {
 }
 
 // 写入极速加载器 + fnOS 集成层（SDK / 早期探针 / 桥 / 授权回调页）+ 生成 index.html
-const nativeAppDir = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "fpk-native", "app");
+// fileURLToPath 而非 URL.pathname：后者对中文等非 ASCII 路径返回 percent-encoded 字符串，
+// 含「文档」之类目录名的工作区会 ENOENT（Linux/macOS 行为一致）。
+const nativeAppDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "fpk-native", "app");
 const loaderSrc = fs.readFileSync(path.join(nativeAppDir, "turbo-boot.js"), "utf8");
 const loaderHash = crypto.createHash("sha256").update(loaderSrc).digest("hex").slice(0, 12);
 const loaderFile = `turbo-boot-${loaderHash}.js`;
