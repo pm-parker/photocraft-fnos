@@ -28,7 +28,6 @@ scripts/deploy-test.sh          # 或 scripts/deploy-test.sh dbg1 临时加版�
 
 # 3. 真机验证（测试机上）
 #    - 应用中心/桌面图标：http://192.168.11.127:5666/app/photocraft/
-#    - Studio：右键 .psd → 用 PhotoCraft Studio 编辑；或 /app/photocraft/studio/?path=<NAS路径>
 #    - 服务端日志：scripts/fnos-sudo.sh test 'tail -20 /vol1/@appcenter/photocraft/debug.log'
 
 # 4. 通过后提交推送
@@ -40,8 +39,8 @@ git add -A && git commit -m "..." && git push origin main
 | 测试 | 在哪跑 | 需要什么 |
 | --- | --- | --- |
 | `test-server-local.sh`（24 用例：301/缓存头/Range/404/穿越） | 本地 | 无（Unix socket 起真 server.py） |
-| `test-studio-local.py`（WS 协议：open/exec/render/save） | **测试机** | 真引擎 `bin/photocraft-cli` + 夹具 PSD（`/vol1/1000/Photos/45.psd`） |
-| 门禁 `check.sh` | 本地 | 本地无引擎时 Studio 项自动 SKIP（不是失败） |
+| `test-studio-local.py`（WS 协议：open/exec/render/save） | **测试机** | 外置引擎（`PC_ENGINE_CLI` 指向测试机上的 photocraft-cli）+ 夹具 PSD（`/vol1/1000/Photos/45.psd`）；**引擎不随包**，见下 |
+| 门禁 `check.sh` | 本地 | 外置引擎未就位时 Studio 项自动 SKIP（不是失败） |
 
 Studio 协议回归在测试机跑（部署后抽查）：
 ```bash
@@ -53,7 +52,7 @@ ssh test 'PROBE_UID=1000 python3 /tmp/pc-ws-probe.py /vol1/@appcenter/photocraft
 ## 构建注意
 
 - **`--skip-download`**：`.cache/upstream-site` 完整时必加（GitHub 通道不稳，避免无谓下载失败）
-- **引擎二进制** `fpk-native/app/bin/photocraft-cli`（77MB musl 静态）不入 git；来源与重编译方法见 build.sh 内注释
+- **引擎二进制不随包（0.30.1 起）**：`photocraft-cli` 是 musl 静态 ELF，只能绑一种 CPU 架构；manifest 为 `platform=all`，带 x86-64 引擎提交会被应用市场拒审（ARM 设备 Exec format error，0.30.0 审核反馈）。Studio 入口 0.28.8 已下线，当前没有任何 UI 会启动引擎，所以 build.sh 会**主动删除** `fpk-native/app/bin/`。包内不含任何架构相关二进制，纯 Python + wasm 全架构可用。Studio 协议回归如需引擎，在测试机上另行放置并用 `PC_ENGINE_CLI` 指过去
 - **fnos-sdk.js**：飞牛官方 JS SDK（developer.fnnas.com 下载，~52KB 单行压缩）。**`wc -l` = 0 是正常的**（单行文件）；
   校验用 `scripts/sync-fnos-sdk.sh --check`（查 TrimApp 导出），build.sh 已接入门禁。换 fnOS 大版本需重新下载
 - **版本号**：`fpk-native/manifest` 的 `version=`；上游版本记录在 `upstream_version=`
@@ -87,7 +86,7 @@ ssh test 'PROBE_UID=1000 python3 /tmp/pc-ws-probe.py /vol1/@appcenter/photocraft
 1. `fpk-native/manifest`：`version=` 升位，`changelog` 补一行
 2. `scripts/check.sh` 全绿
 3. `scripts/build.sh --variant native --skip-download`，产物 `dist/photocraft-<v>-signed.fpk`
-4. 测试机装包验证：安装无回滚、桌面图标非默认、原版模式打开/编辑/保存、Studio 右键打开、生命周期（停止/启动/卸载）
+4. 测试机装包验证：安装无回滚、桌面图标非默认、原版模式打开/编辑/保存、生命周期（停止/启动/卸载）；**确认包内无 `app/bin/`**（有则必被拒审）
 5. 生产机（147）同样装包（生产机是用户自己的机器，装前确认用户知情）
 6. git tag `v<版本>` 并推送；GitHub Release 附 fpk
 7. 提交飞牛应用市场（manifest 的 distributor/distributor_url 已定：pm-parker）

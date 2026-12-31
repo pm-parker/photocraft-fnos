@@ -32,7 +32,8 @@ while IFS= read -r ln; do
     mkdir -p "$ROOT/.cache/pc-fonts/$(dirname "$rel")"
     cp "$SRC/$rel" "$ROOT/.cache/pc-fonts/$rel"
     count=$((count+1))
-    bytes=$((bytes+$(stat -c %s "$SRC/$rel")))
+    # 文件大小：Linux stat -c %s / macOS stat -f %z（fnOS 与 macOS 开发机都能跑）
+    bytes=$((bytes+$(stat -c %s "$SRC/$rel" 2>/dev/null || stat -f %z "$SRC/$rel")))
   fi
 done < "$SRC/fonts/manifest.txt"
 

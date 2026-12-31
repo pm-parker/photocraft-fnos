@@ -45,6 +45,13 @@ PhotoCraft 本身是 Rust/WebAssembly 应用，全部编辑在浏览器本地完
 | start screen 去外链 | Learn/Website/Discord/GitHub 仅 Home 展示 | 0.28.9 |
 | CJK 字体子集 | craft-fonts 中文子集，避免全量字体下载 | 0.28.x |
 
+### 架构与适用范围
+
+- **包内不含任何 CPU 架构相关二进制**：服务端是纯 Python（stdlib），编辑器是 wasm，在浏览器里跑。
+- manifest `platform=all` 名副其实，x86_64 与 ARM 设备均可安装使用。
+- 旧版 Studio 模式的 NAS 引擎 `photocraft-cli`（x86-64 musl ELF）自 **0.30.1 起不再随包**——该模式 0.28.8 已下线，没有入口会用到它；带着它提交曾导致应用市场拒审（ARM 设备 Exec format error）。
+- `build.sh` 会主动清理 `app/bin/`，避免旧构建产物把单架构 ELF 带回包里。
+
 ### 安全与权限
 
 - **统一网关接入**：无独立端口，复用 NAS 域名与登录态；未登录请求到不了应用
@@ -69,6 +76,8 @@ PhotoCraft 本身是 Rust/WebAssembly 应用，全部编辑在浏览器本地完
 
 ## 版本线速览
 
+- **0.30.1** 应用市场审核修复：移除随包的 x86-64 引擎二进制，包内无架构相关文件
+- **0.30.0** 用户授权目录持久化为动态 grant roots（修复新装机右键打开仍提示未授权）
 - **0.29.7** 授权失败原因透出（toast + console 现场）
 - **0.29.6** 修复独立浏览器里「授权此目录」无反应（iframe 消息来源白名单 + openAppAuth 路由授权兜底）
 - **0.29.5** 对话框加固：取消/Esc 关闭修复（postMessage 空串协议）、手输名确认、覆盖二次确认、targetOrigin 收紧
@@ -99,9 +108,8 @@ photocraft-fnos/
 │   │   ├── fnos-bridge.js      # NAS 桥：openNasPath/saveNasPath/pick/授权接力/toast/路由授权
 │   │   ├── turbo-boot.js       # 极速加载器 v3（zstd 分片 + IndexedDB 缓存 + PS 启动页）
 │   │   ├── auth-callback.html  # openAppAuth 路由授权回调页
-│   │   ├── engine.py / ws.py / studio.py  # Studio 模式遗留（0.28.8 起下线，保留可复用）
+│   │   ├── engine.py / ws.py / studio.py  # Studio 模式遗留（0.28.8 起下线，保留可复用；引擎二进制不随包，见下）
 │   │   ├── engine-meta/commands.json  # 引擎全量命令 schema（1040 条）
-│   │   ├── bin/photocraft-cli  # NAS 引擎二进制（musl 静态，build.sh 装入，不入 Git）
 │   │   ├── www/                # 上游静态站（build.sh 装入，不入 Git）
 │   │   └── ui/                 # 桌面入口 config（main/editor 两入口 + fileTypes 右键关联）
 │   ├── cmd/                    # 生命周期脚本（main 以 PID 托管 server.py，透传 PC_GRANT_ROOTS 等）

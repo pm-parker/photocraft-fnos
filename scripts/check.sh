@@ -53,18 +53,20 @@ if bash scripts/sync-fnos-sdk.sh --check >/dev/null 2>/tmp/pc-check.err; then ec
 step "test-server-local.sh"
 if out=$(bash scripts/test-server-local.sh 2>&1); then echo "ok  ($(echo "$out" | grep -o '[0-9]*/[0-9]* passed'))"; else echo "FAIL"; echo "$out" | tail -20; fail=1; fi
 
-# ---------- 5. Studio 壳回归（协议层，需真引擎 + 夹具，只能在测试机跑）----------
-# 本地无 photocraft-cli 时跳过（SKIP 不是失败）；测试机上用 scripts/fnos-sudo.sh 跑远程版。
-if [ -x "$APP/bin/photocraft-cli" ] && [ -n "${PC_FIXTURE:-}" ]; then
+# ---------- 5. Studio 壳回归（协议层，需外置引擎 + 夹具，只能在测试机跑）----------
+# 引擎二进制不随包（0.30.1 起，见 build.sh 说明）；测试机上用 PC_ENGINE_CLI 指向引擎路径，
+# 未设置或不可执行时跳过（SKIP 不是失败）。
+PC_ENGINE="${PC_ENGINE_CLI:-}"
+if [ -x "$PC_ENGINE" ] && [ -n "${PC_FIXTURE:-}" ]; then
   step "test-studio-local.py"
   if out=$(python3 scripts/test-studio-local.py "$PC_FIXTURE" 2>&1); then
     echo "ok"; else echo "FAIL"; echo "$out" | tail -20; fail=1; fi
 else
-  echo "test-studio-local.py                        SKIP（本地无引擎或未设 PC_FIXTURE；测试机上补跑）"
+  echo "test-studio-local.py                        SKIP（未设 PC_ENGINE_CLI 或 PC_FIXTURE；测试机上补跑）"
 fi
 
 echo
 if [ $fail = 0 ]; then
   echo "✅ 本地门禁通过，可以 build + 部署"
-  [ -x "$APP/bin/photocraft-cli" ] || echo "   提醒：Studio 协议回归需在测试机补跑（scripts/test-studio-local.py）"
+  [ -x "$PC_ENGINE" ] || echo "   提醒：Studio 协议回归需在测试机补跑（PC_ENGINE_CLI=... scripts/test-studio-local.py）"
 else echo "❌ 有门禁失败，禁止部署"; exit 1; fi
